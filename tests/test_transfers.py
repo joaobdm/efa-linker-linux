@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -8,7 +9,7 @@ from efa import (
     BANK_SIZE, ERASED_BLOCK, FLASH_ERASE_GROUP, FLASH_PARAMETER_BLOCK, ROM_BLOCK, SRAM_CAPACITY, SimpleCart,
 )
 from efa_library import (
-    MENU_NAMES_OFFSET, MENU_NAME_SIZE, OccupiedFlash, import_rom, list_roms, prepare_rom,
+    MENU_NAMES_OFFSET, MENU_NAME_SIZE, OccupiedFlash, bundled_menu_matches, import_rom, list_roms, prepare_rom,
     remove_rom, remove_save, repair_menu_names, restore_save,
 )
 
@@ -76,6 +77,20 @@ class MemoryCartridge:
 
 
 class TransferTests(unittest.TestCase):
+    def test_first_upload_installs_the_included_menu_on_blank_flash(self):
+        cart = MemoryCartridge()
+        cart.flash.clear()
+        game = header(b"FIRST GAME", b"NEW1", 1, 0, 0xcf)
+        logo = sha256(game[4:0xa0]).hexdigest()
+        with TemporaryDirectory() as temporary, patch("efa_library.GBA_LOGO_SHA256", logo):
+            folder = Path(temporary)
+            path = folder / "first.gba"
+            path.write_bytes(game)
+            entries, _ = import_rom(cart, path, folder / "backups", ignore_progress)
+
+        self.assertTrue(bundled_menu_matches(cart.read_block(0)))
+        self.assertEqual([(entry.code, entry.offset) for entry in entries], [("NEW1", 5 * ROM_BLOCK)])
+
     def test_erase_group_checks_if_first_command_also_cleared_the_next_address(self):
         cart = SimpleCart(transport=Mock())
         cart.prepare_flash = Mock()

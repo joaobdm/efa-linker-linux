@@ -8,14 +8,15 @@ from pathlib import Path
 import sys
 import time
 
-from efa import BOOT_ID, CPUCS, SIMPLE_ID, SimpleCart, firmware_chunks
+from efa import BOOT_ID, BUNDLED_FIRMWARE, BUNDLED_ID, CPUCS, SIMPLE_ID, SimpleCart, firmware_chunks
 from efa_i18n import tr
 
 
 # The revision distinguishes this RAM image from the stock Windows firmware
 # and the experimental Linux CLI images that use the same VID/PID.
-MANAGER_ID = (*SIMPLE_ID[:2], 0x0101)
-SUPPORTED_IDS = (BOOT_ID, MANAGER_ID, SIMPLE_ID)
+LEGACY_MANAGER_ID = (*SIMPLE_ID[:2], 0x0101)
+MANAGER_IDS = (BUNDLED_ID, LEGACY_MANAGER_ID)
+SUPPORTED_IDS = (BOOT_ID, *MANAGER_IDS, SIMPLE_ID)
 
 
 class UsbError(OSError):
@@ -52,17 +53,23 @@ class Descriptor(c.Structure):
 
 def load_libusb():
     windows = sys.platform == "win32"
-    names = (str(Path(__file__).with_name("libusb-1.0.dll")), "libusb-1.0.dll") if windows else (
-        find_library("usb-1.0"), "libusb-1.0.so.0"
-    )
+    filename = "libusb-1.0.dll" if windows else "libusb-1.0.so.0"
+    bundled = Path(__file__).with_name(filename)
+    if getattr(sys, "frozen", False):
+        names = (str(bundled),)
+    else:
+        names = (str(bundled), filename) if windows else (find_library("usb-1.0"), filename)
     load = c.WinDLL if windows else c.CDLL
     for name in filter(None, names):
         try:
             return load(name)
         except OSError:
             pass
-    detail = (tr("Place libusb-1.0.dll next to efa_manager.py.")
-              if windows else tr("Install libusb 1.0 using your package manager."))
+    if getattr(sys, "frozen", False):
+        detail = tr("Download a fresh copy of the application.")
+    else:
+        detail = (tr("Place libusb-1.0.dll next to efa_manager.py.")
+                  if windows else tr("Install libusb 1.0 using your package manager."))
     raise UsbError(-12, tr("libusb 1.0 is unavailable"), detail)
 
 
@@ -189,14 +196,14 @@ class UsbTransport:
         return bytes(buffer[:count.value])
 
 
-def manager_firmware(archive):
-    chunks = firmware_chunks(archive.read_bytes(), fix_bulk_in=True)
+def manager_firmware(firmware):
+    chunks = firmware_chunks(firmware.read_bytes(), fix_bulk_in=True)
     # bcdDevice in the USB device descriptor embedded in efasinit.sys.
     address = 0x0c68
     for start, data in chunks:
         index = address - start
         if 0 <= index <= len(data) - 2 and data[index:index + 2] == b"\x00\x00":
-            data[index:index + 2] = MANAGER_ID[2].to_bytes(2, "little")
+            data[index:index + 2] = LEGACY_MANAGER_ID[2].to_bytes(2, "little")
             return chunks
     raise ValueError(tr("Unexpected EFA Simple firmware descriptor."))
 
@@ -207,10 +214,15 @@ def discover():
         return sorted(usb.scan(context), key=lambda device: device.location)
 
 
-def initialize(device, archive):
+def initialize(device, firmware=None):
     if device.identity != BOOT_ID:
         raise ValueError(tr("Reconnect the cartridge to load the application's firmware."))
-    chunks = manager_firmware(archive)
+    if firmware is None:
+        chunks = firmware_chunks(BUNDLED_FIRMWARE.read_bytes())
+        expected_id = BUNDLED_ID
+    else:
+        chunks = manager_firmware(firmware)
+        expected_id = LEGACY_MANAGER_ID
     usb = Usb()
     with usb.context() as context:
         with usb.connect(context, device) as transport:
@@ -230,7 +242,7 @@ def initialize(device, archive):
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             for current in usb.scan(context):
-                if current.location == device.location and current.identity == MANAGER_ID:
+                if current.location == device.location and current.identity == expected_id:
                     return current
             time.sleep(0.2)
     raise ValueError(tr("The EFA did not reappear with the application's firmware. Check the USB driver."))
@@ -250,9 +262,9 @@ class Cartridge:
 
     @contextmanager
     def open(self):
-        if self.device.identity != MANAGER_ID:
+        if self.device.identity not in MANAGER_IDS:
             raise ValueError(tr("Load the application's firmware onto the EFA."))
         usb = Usb()
         with usb.context() as context, usb.connect(context, self.device) as transport:
-            with SimpleCart(transport=transport).activity() as cart:
+            with SimpleCart(transport=transport, bundled=self.device.identity == BUNDLED_ID).activity() as cart:
                 yield cart

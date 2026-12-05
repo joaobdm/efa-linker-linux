@@ -20,9 +20,10 @@ from efa_library import (
     list_roms, remove_rom, remove_save, repair_menu_names, restore_save,
 )
 from efa_recovery import recover_menu, reset_cartridge
-from efa_usb import Cartridge, MANAGER_ID, UsbError, discover, initialize
+from efa_usb import Cartridge, MANAGER_IDS, UsbError, discover, initialize
 
-FLAGS = Path(__file__).with_name("assets") / "flags"
+ASSETS = Path(__file__).with_name("assets")
+FLAGS = ASSETS / "flags"
 FILE_DIALOG_OPTIONS = QFileDialog.Option.DontUseNativeDialog
 
 
@@ -70,6 +71,18 @@ def read_menu(source):
         return list_roms(reader)
 
 
+def portable_directory():
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "EFA Linker Manager Data"
+    return None
+
+
+def app_settings():
+    if directory := portable_directory():
+        return QSettings(str(directory / "settings.ini"), QSettings.Format.IniFormat)
+    return QSettings("EFA Linker", "EFA Linker Manager")
+
+
 class Task(QThread):
     progress = Signal(str, int)
 
@@ -94,13 +107,14 @@ class Task(QThread):
 
 
 class Manager(QMainWindow):
-    def __init__(self, firmware=None):
+    def __init__(self, firmware=None, boot_menu=None):
         super().__init__()
         self.setWindowTitle("EFA Linker Manager")
         self.resize(880, 560)
         self.setMinimumSize(690, 420)
         self.setAcceptDrops(True)
         self.firmware = firmware
+        self.boot_menu = boot_menu
         self.source = None
         self.entries = []
         self.menu_readable = False
@@ -108,15 +122,17 @@ class Manager(QMainWindow):
         self.last_stage = None
         self.status_message = ""
         self.translatable_widgets = []
-        self.language_settings = QSettings("EFA Linker", "EFA Linker Manager")
+        self.language_settings = app_settings()
         self.qt_translator = QTranslator(self)
         language = self.language_settings.value("language", "en", type=str)
         if language not in LANGUAGES:
             language = "en"
         self.apply_language(language)
         self.destination = Path.home()
-        data_location = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)
-        self.backups = Path(data_location) / "Backups"
+        directory = portable_directory() or Path(QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.AppLocalDataLocation,
+        ))
+        self.backups = directory / "Backups"
 
         window = QWidget()
         self.setCentralWidget(window)
@@ -270,12 +286,14 @@ class Manager(QMainWindow):
         backups.addStretch()
         layout.addLayout(backups)
         menu_actions = QHBoxLayout()
+        self.install_menu = self.button("Install GBA menu…", self.install_cartridge_menu)
         self.repair_names = self.button("Fix names on GBA", self.fix_menu_names)
+        menu_actions.addWidget(self.install_menu)
         menu_actions.addWidget(self.repair_names)
         menu_actions.addStretch()
         layout.addLayout(menu_actions)
         recovery = QHBoxLayout()
-        self.recover_menu = self.button("Recover GBA menu…", self.recover_cartridge_menu)
+        self.recover_menu = self.button("Restore GBA menu from backup…", self.recover_cartridge_menu)
         self.reset_cartridge = self.button("Erase all and reinstall menu…",
                                            self.request_cartridge_reset, danger=True)
         recovery.addWidget(self.recover_menu)
@@ -333,6 +351,7 @@ class Manager(QMainWindow):
         self.refresh.setEnabled(idle and self.source is not None)
         self.save_sram.setEnabled(idle and has_sram)
         self.repair_names.setEnabled(can_write)
+        self.install_menu.setEnabled(can_recover)
         self.recover_menu.setEnabled(can_recover)
         self.reset_cartridge.setEnabled(can_recover)
         self.game_list.setEnabled(idle)
@@ -510,23 +529,14 @@ class Manager(QMainWindow):
                 self.completed("Connection canceled.")
                 return
             device = devices[options.index(choice)]
-        if device.identity == MANAGER_ID:
+        if device.identity in MANAGER_IDS:
             self.load(Cartridge(device))
         elif device.identity == BOOT_ID:
-            archive = self.select_firmware()
-            if archive:
-                self.run_task("Connecting the cartridge…", lambda report: Cartridge(initialize(device, archive)),
-                              self.load,
-                              error_message="Could not connect to the cartridge. See Advanced for details.")
+            self.run_task("Connecting the cartridge…",
+                          lambda report: Cartridge(initialize(device, self.firmware)), self.load,
+                          error_message="Could not connect to the cartridge. See Advanced for details.")
         else:
             self.completed("Disconnect and reconnect the cartridge to continue.")
-
-    def select_firmware(self):
-        if self.firmware is None:
-            path = self.open_file("Select EFA Simple 1.0", "EFA Simple 1.0 archive (*.zip)")
-            if path:
-                self.firmware = Path(path)
-        return self.firmware
 
     def target(self, title, name, file_filter):
         path, _ = QFileDialog.getSaveFileName(
@@ -568,32 +578,43 @@ class Manager(QMainWindow):
                       lambda backup: self.completed("GBA names updated." if backup
                                                     else "The game names are already up to date.", backup))
 
+    def install_cartridge_menu(self):
+        source = self.source
+        if not isinstance(source, Cartridge) or self.job is not None:
+            return
+        message = ("Install the project's menu on the cartridge? Your games and saves will be kept. "
+                   "The app will verify a backup of the current menu and saves before writing.")
+        if self.confirm("Install GBA menu", message, "Install menu"):
+            self.update_cartridge_menu(source, None)
+
     def recover_cartridge_menu(self):
         source = self.source
         if not isinstance(source, Cartridge) or self.job is not None:
             return
-        path = self.open_file("Select an EFABoot V1.0 menu backup",
+        path = self.open_file("Select a GBA menu backup",
                               "Cartridge backups (*.bin *.img);;All files (*)", self.backups)
-        if not path or not self.confirm("Recover GBA menu",
-                                        "Restore the menu from the backup and keep the current games and saves?",
-                                        "Recover menu"):
+        if not path or not self.confirm("Restore GBA menu", "Replace the menu and keep the current games and saves?",
+                                        "Restore menu"):
             return
+        self.update_cartridge_menu(source, Path(path))
+
+    def update_cartridge_menu(self, source, backup_path):
+        installing = backup_path is None
 
         def done(result):
             entries, backup = result
             self.set_source(source, entries)
-            self.completed("Menu recovered." if backup else "The menu already matches.", backup)
+            installed = "GBA menu installed." if installing else "Menu recovered."
+            self.completed(installed if backup else "The menu already matches.", backup)
 
         self.set_source(source, [], menu_readable=False)
-        self.run_task("Recovering the menu…", lambda report: recover_menu(source, Path(path), self.backups, report),
-                      done, error_message="Could not recover the menu. See Advanced for details.")
+        progress = "Installing the GBA menu…" if installing else "Recovering the menu…"
+        self.run_task(progress, lambda report: recover_menu(source, backup_path, self.backups, report), done,
+                      error_message="Could not update the menu. See Advanced for details.")
 
     def request_cartridge_reset(self):
         source = self.source
         if not isinstance(source, Cartridge) or self.job is not None:
-            return
-        archive = self.select_firmware()
-        if not archive:
             return
         message = ("Erase every game and save on the cartridge and install an empty menu? "
                    "The app will verify a full backup before erasing. This may take several minutes.")
@@ -606,7 +627,7 @@ class Manager(QMainWindow):
 
         self.set_source(source, [], menu_readable=False)
         self.run_task("Resetting the cartridge…",
-                      lambda report: reset_cartridge(source, archive, self.backups, report), done,
+                      lambda report: reset_cartridge(source, self.boot_menu, self.backups, report), done,
                       error_message="Could not complete the reset. See Advanced for details.")
 
     def pick_rom_import(self):
@@ -701,7 +722,7 @@ class Manager(QMainWindow):
 
 
 def main(argv=None):
-    settings = QSettings("EFA Linker", "EFA Linker Manager")
+    settings = app_settings()
     set_language(settings.value("language", "en", type=str))
     parser = argparse.ArgumentParser(description=tr(__doc__))
     sources = parser.add_mutually_exclusive_group()
@@ -709,12 +730,15 @@ def main(argv=None):
     sources.add_argument("--usb", action="store_true", help=tr("connect to the cartridge on launch"))
     sources.add_argument("--image", type=Path, help=tr("open a flash image"))
     parser.add_argument("--sram", type=Path, help=tr("attach an SRAM backup to the flash image"))
-    parser.add_argument("--firmware", type=Path, help=tr("use the EFA Simple 1.0 ZIP"))
+    parser.add_argument("--firmware", type=Path, help=tr("EFA Simple 1.0 ZIP or efasinit.sys"))
+    parser.add_argument("--boot-menu", type=Path, help=tr("original EFABoot.bin or EFA Simple 1.0 ZIP for reset"))
+    parser.add_argument("--self-test", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.sram and not args.image:
         parser.error(tr("--sram requires --image."))
     app = QApplication([sys.argv[0]])
     app.setApplicationName("EFA Linker Manager")
+    app.setWindowIcon(QIcon(str(ASSETS / "efa-linker.png")))
     app.setStyle("Fusion")
     palette = app.palette()
     palette.setColor(QPalette.ColorRole.Window, QColor("#151a21"))
@@ -727,10 +751,12 @@ def main(argv=None):
     app.setPalette(palette)
     app.setFont(QFont("Segoe UI" if sys.platform == "win32" else "DejaVu Sans", 10))
     app.setStyleSheet(STYLE)
-    default_firmware = Path(__file__).with_name("efasimple.zip")
-    window = Manager(args.firmware or (default_firmware if default_firmware.is_file() else None))
+    window = Manager(args.firmware, args.boot_menu)
     window.show()
-    if args.demo:
+    if args.self_test:
+        from packaging_check import check
+        return check(window, args.self_test)
+    elif args.demo:
         window.load(Demo())
     elif args.usb:
         window.pick_usb()

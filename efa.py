@@ -26,6 +26,9 @@ if sys.platform == "linux":
 USB_SYSFS = Path("/sys/bus/usb/devices")
 BOOT_ID = (0x04B4, 0x6473, 0xA001)
 SIMPLE_ID = (0x0548, 0x1007, 0x0000)
+BUNDLED_ID = (*SIMPLE_ID[:2], 0x0102)
+BUNDLED_FIRMWARE = Path(__file__).with_name("firmware") / "fx1.ihx"
+SIMPLE_DRIVER_SIZE = 11815
 SIMPLE_DRIVER_SHA256 = "f81eec56ce0f2e50047e8f83c759607fd971f812cb9d1999a3bd5e0b8e1504b0"
 CPUCS = 0xE600
 RAM_RANGES = ((0x0000, 0x4000), (0xE000, 0xE200))
@@ -135,11 +138,16 @@ def read_iic(raw):
 
 
 def read_simple_driver(raw):
-    with ZipFile(io.BytesIO(raw)) as archive:
-        entry = archive.getinfo("Driver/efasinit.sys")
-        if entry.file_size != 11815:
+    if raw.startswith(b"PK\x03\x04"):
+        with ZipFile(io.BytesIO(raw)) as archive:
+            entry = archive.getinfo("Driver/efasinit.sys")
+            if entry.file_size != SIMPLE_DRIVER_SIZE:
+                raise ValueError(tr("Unexpected efasinit.sys file size."))
+            driver = archive.read(entry)
+    else:
+        driver = raw
+        if len(driver) != SIMPLE_DRIVER_SIZE:
             raise ValueError(tr("Unexpected efasinit.sys file size."))
-        driver = archive.read(entry)
     if hashlib.sha256(driver).hexdigest() != SIMPLE_DRIVER_SHA256:
         raise ValueError(tr("This version of efasinit.sys is unsupported."))
 
@@ -208,11 +216,15 @@ def fix_simple_led(memory):
         memory.update(enumerate(b"\x43\x80\x01" if value & 1 else b"\x53\x80\xfe", address))
 
 
+def is_simple_firmware(raw):
+    return raw.startswith((b"PK\x03\x04", b"MZ"))
+
+
 def firmware_chunks(raw, fix_bulk_in=False):
-    if raw.startswith(b"PK\x03\x04"):
+    if is_simple_firmware(raw):
         records = read_simple_driver(raw)
     elif fix_bulk_in:
-        raise ValueError(tr("The USB patch requires the verified EFA Simple 1.0 archive."))
+        raise ValueError(tr("The USB patch requires a verified EFA Simple 1.0 archive or efasinit.sys."))
     elif raw.lstrip().startswith(b":"):
         records = read_hex(raw)
     else:
@@ -370,8 +382,9 @@ class UsbfsTransport:
 
 
 class SimpleCart:
-    def __init__(self, fd=None, *, transport=None):
+    def __init__(self, fd=None, *, transport=None, bundled=False):
         self.transport = transport if transport is not None else UsbfsTransport(fd)
+        self.bundled = bundled
         self.bank = None
         self.program_banks = set()
         self.transport.claim()
@@ -424,12 +437,25 @@ class SimpleCart:
                 or not 0 <= offset <= SRAM_CAPACITY - len(data)):
             raise ValueError(tr("SRAM writes require a 64-byte-aligned range."))
         self.select_bank(0)
-        # The legacy firmware consumes a complete 64-byte EP4 packet at a time.
         for relative in range(0, len(data), ROM_BLOCK // 2):
             address = offset + relative
-            self.transport.bulk(0x01, b"\x04" + address.to_bytes(4, "little"))
-            time.sleep(0.008)
-            self.transport.bulk(0x04, data[relative:relative + ROM_BLOCK // 2])
+            command = b"\x04" + address.to_bytes(4, "little")
+            self.send_write(command, data[relative:relative + ROM_BLOCK // 2], delay=0.008)
+
+    def send_write(self, command, data, *, delay):
+        if self.bundled:
+            count = (len(data) // 64).to_bytes(2, "little")
+            self.transport.bulk(0x01, command[:5] + count)
+            self.transport.bulk(0x01, data)
+            if self.transport.bulk(0x81, bytes(1)) != b"\0":
+                raise ValueError(tr("The cartridge could not complete the write."))
+        else:
+            self.transport.bulk(0x01, command)
+            time.sleep(delay)
+            self.transport.bulk(0x04, data)
+            if command[0] == 2:
+                # The last OUT packet is acknowledged before flash programming finishes.
+                time.sleep(delay)
 
     def flash_command(self, word, value):
         self.transport.bulk(0x01, b"\x19" + word.to_bytes(3, "little")
@@ -536,11 +562,8 @@ class SimpleCart:
                     continue
                 start, end = changed[0], changed[-1] + 64
                 word = (index + delta) // 2 + start // 4
-                self.transport.bulk(0x01, b"\x02" + word.to_bytes(3, "little") + b"\x68\x00\x00")
-                time.sleep(0.01)
-                self.transport.bulk(0x04, new[start:end])
-                # USB acknowledges the last packet before the firmware finishes programming it.
-                time.sleep(0.01)
+                command = b"\x02" + word.to_bytes(3, "little") + b"\x68\x00\x00"
+                self.send_write(command, new[start:end], delay=0.01)
             for word in lanes:
                 self.flash_command(word, 0xff)
             if self.read_block(offset) != image:
@@ -729,7 +752,7 @@ def dump_flash(cart, target, length):
 
 
 def read_cart(args):
-    with open_device(args.port, SIMPLE_ID) as (fd, _), SimpleCart(fd).activity() as cart:
+    with open_running_cart(args.port) as cart:
         if args.command == "header":
             for offset in args.offset or [0]:
                 print(tr("Header at 0x{0:08x}", offset))
@@ -748,33 +771,44 @@ def read_cart(args):
                 show_roms(entries)
 
 
-def boot_simple(archive, port):
+@contextmanager
+def open_running_cart(port):
+    attached = next(devices(port), None)
+    identity = usb_identity(attached[2]) if attached else None
+    if identity not in (BUNDLED_ID, SIMPLE_ID):
+        identity = BUNDLED_ID
+    with open_device(port, identity) as (fd, _), SimpleCart(fd, bundled=identity == BUNDLED_ID).activity() as cart:
+        yield cart
+
+
+def boot_simple(firmware, port):
     if not port:
         attached = list(devices())
         if len(attached) != 1:
             raise ValueError(tr("Connect an EFA-Linker in boot mode or specify --port."))
         port = attached[0][0]
-    raw = archive.read_bytes()
-    chunks = firmware_chunks(raw, fix_bulk_in=True)
+    legacy = firmware is not None
+    raw = (firmware or BUNDLED_FIRMWARE).read_bytes()
+    chunks = firmware_chunks(raw, fix_bulk_in=legacy)
     print(tr("Loading the EFA Simple firmware on port {0}.", port), flush=True)
-    boot(port, chunks, SIMPLE_ID)
+    boot(port, chunks, SIMPLE_ID if legacy else BUNDLED_ID)
     return port
 
 
-def verify_simple(archive, port):
-    port = boot_simple(archive, port)
+def verify_simple(firmware, port):
+    port = boot_simple(firmware, port)
     print(tr("Reading the GBA header."), flush=True)
-    with open_device(port, SIMPLE_ID) as (fd, _), SimpleCart(fd).activity() as cart:
+    with open_running_cart(port) as cart:
         first = cart.read_block(0)
         show_header(first[:192])
         show_roms(roms(cart, first))
 
 
-def backup_sram(archive, port, output):
+def backup_sram(firmware, port, output):
     if output.exists():
         raise ValueError(tr("{0} already exists.", output))
-    port = boot_simple(archive, port)
-    with open_device(port, SIMPLE_ID) as (fd, _), SimpleCart(fd).activity() as cart:
+    port = boot_simple(firmware, port)
+    with open_running_cart(port) as cart:
         print(tr("Reading the 512 KiB of SRAM twice."), flush=True)
         data = cart.read_sram()
         if data != cart.read_sram():
@@ -880,10 +914,10 @@ def main():
                       help=tr("number of bytes to read, default 64 MiB"))
     dump.add_argument("output", type=Path)
     verify = commands.add_parser("verify", help=tr("initialize the EFA Simple and read its header"))
-    verify.add_argument("archive", type=Path)
+    verify.add_argument("firmware", type=Path, nargs="?", help=tr("optional EFA Simple 1.0 ZIP or efasinit.sys"))
     verify.add_argument("--port", help=tr("physical USB port from sysfs"))
     saves = commands.add_parser("sram", help=tr("back up the Simple 512 save SRAM"))
-    saves.add_argument("archive", type=Path)
+    saves.add_argument("firmware", type=Path, nargs="?", help=tr("optional EFA Simple 1.0 ZIP or efasinit.sys"))
     saves.add_argument("output", type=Path)
     saves.add_argument("--port", help=tr("physical USB port from sysfs"))
     program = commands.add_parser("test-write", help=tr("program a test ROM into the empty block"))
@@ -902,9 +936,9 @@ def main():
         elif args.command in ("header", "list", "export", "dump"):
             read_cart(args)
         elif args.command == "verify":
-            verify_simple(args.archive, args.port)
+            verify_simple(args.firmware, args.port)
         elif args.command == "sram":
-            backup_sram(args.archive, args.port, args.output)
+            backup_sram(args.firmware, args.port, args.output)
         elif args.command == "test-write":
             write_test_rom(args.port, args.sram, args.game)
         else:
@@ -915,7 +949,7 @@ def main():
             if args.command == "boot":
                 if args.fix_bulk_in:
                     print(tr("The EP1 IN fix was applied to the RAM image."))
-                expected = SIMPLE_ID if raw.startswith(b"PK\x03\x04") else None
+                expected = SIMPLE_ID if is_simple_firmware(raw) else None
                 boot(args.port, chunks, expected)
     except (OSError, ValueError, BadZipFile, KeyError) as exc:
         parser.exit(1, f"efa: {exc}\n")

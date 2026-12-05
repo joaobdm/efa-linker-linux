@@ -1,0 +1,50 @@
+name: Package release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release tag
+        required: true
+        type: string
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }} x86-64
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: linux
+          - runner: windows-2022
+            target: windows
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils libusb-1.0-0 libgl1 libegl1 libopengl0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0 libxcb-util1 libxcb-xinerama0 libxcb-xkb1 libxcb-shape0 libglib2.0-0 libdbus-1-3 libfontconfig1 libfreetype6
+      - name: Install Python build dependencies
+        run: python -m pip install -r packaging/requirements.txt
+      - name: Run tests
+        run: python -m unittest discover -s tests
+      - name: Build and smoke-test the release executable
+        shell: bash
+        run: python packaging/build.py "$RELEASE_VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}-x86_64
+          path: dist/release/
+          if-no-files-found: error
+          compression-level: 0

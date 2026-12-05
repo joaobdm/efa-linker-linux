@@ -23,6 +23,9 @@ MAX_GBA_SIZE = 32 * 1024**2
 MENU_NAMES_OFFSET = 0x7800
 MENU_NAME_SIZE = 32
 MENU_MAX_GAMES = 64
+BOOT_MENU_SIZE = 5 * ROM_BLOCK
+BUNDLED_MENU = Path(__file__).with_name("firmware") / "menu.rom"
+GBA_LOGO_SHA256 = "08a0153cfd6b0ea54b938f7d209933fa849da0d56f5a34c481060c9ff2fad818"
 
 
 class OccupiedFlash(ValueError):
@@ -346,11 +349,41 @@ def rewrite_flash_group(reader, group, before, after):
             reader.program_block(group + start, old, new)
 
 
+def bundled_menu_matches(loader):
+    if loader[0xa0:0xb0] != b"EFABoot\0\0\0\0\0EFAM":
+        return False
+    template = BUNDLED_MENU.read_bytes()
+    return loader[:4] == template[:4] and loader[0xc0:len(template)] == template[0xc0:]
+
+
+def gba_boot_logo(header):
+    logo = header[4:0xa0]
+    return logo if hashlib.sha256(logo).hexdigest() == GBA_LOGO_SHA256 else None
+
+
+def build_boot_menu(logo):
+    template = BUNDLED_MENU.read_bytes()
+    if not 192 < len(template) <= MENU_NAMES_OFFSET:
+        raise ValueError(tr("The bundled GBA menu has an invalid size."))
+    if logo is None or hashlib.sha256(logo).hexdigest() != GBA_LOGO_SHA256:
+        raise InvalidTransfer(tr("The GBA boot header is missing. Upload a valid GBA game to create the menu."))
+    loader = bytearray(template.ljust(BOOT_MENU_SIZE, b"\xff"))
+    loader[4:0xa0] = logo
+    loader[0xa0:0xb2] = b"EFABoot\0\0\0\0\0EFAM00"
+    loader[0xb2] = 0x96
+    loader[0xb5] = 0xc0
+    loader[0xb8:0xba] = (BOOT_MENU_SIZE // ROM_BLOCK).to_bytes(2, "little")
+    loader[0xbd] = (-sum(loader[0xa0:0xbd]) - 0x19) & 0xff
+    loader[0xbe] = 0xcf
+    loader[MENU_NAMES_OFFSET:ROM_BLOCK] = bytes(ROM_BLOCK - MENU_NAMES_OFFSET)
+    return bytes(loader)
+
+
 def supports_menu_names(loader):
     # EFABoot V1.0 copies the name table to RAM before rendering the game list.
-    return (gba_title(loader) == "EFABoot"
+    return (bundled_menu_matches(loader) or (gba_title(loader) == "EFABoot"
             and loader[0x584:0x594] == bytes.fromhex("174a184980231b01101c1a1c03f01afd")
-            and loader[0x5e8:0x5ec] == b"\x00\x78\x00\x08")
+            and loader[0x5e8:0x5ec] == b"\x00\x78\x00\x08"))
 
 
 def encoded_menu_name(header):
@@ -412,7 +445,7 @@ def repair_menu_names(source, backup_folder, report):
     with source.open() as reader:
         loader = reader.read_block(0)
         if not supports_menu_names(loader):
-            raise InvalidTransfer(tr("Name repair is available for EFA Boot Loader V1.0."))
+            raise InvalidTransfer(tr("Name repair requires a supported GBA menu."))
         records = list(menu_records(reader, loader))
         names = boot_menu_names(loader, records)
         updated = apply_menu_names(loader, names, len(names))
@@ -539,6 +572,11 @@ def import_rom(source, input_file, backup_folder, report, *, allow_erase=False):
     with source.open() as reader:
         report(tr("Reading the cartridge menu"), 0)
         loader = reader.read_block(0)
+        install_menu = loader == ERASED_BLOCK
+        if install_menu:
+            if any(reader.read_block(offset) != ERASED_BLOCK for offset in range(ROM_BLOCK, BOOT_MENU_SIZE, ROM_BLOCK)):
+                raise InvalidTransfer(tr("Recover or reset the damaged GBA menu before uploading games."))
+            loader = build_boot_menu(gba_boot_logo(data))[:ROM_BLOCK]
         if gba_title(loader) != "EFABoot":
             raise ValueError(tr("Importing games requires an EFABoot GBA menu on the cartridge."))
         records = list(menu_records(reader, loader))
@@ -581,7 +619,7 @@ def import_rom(source, input_file, backup_folder, report, *, allow_erase=False):
         link = last_header[0xbe] == 0xcf
         if link:
             last_block = reader.read_block(last_offset)
-            if last_block[:192] != last_header:
+            if not install_menu and last_block[:192] != last_header:
                 raise ValueError(tr("The previous header changed. Refresh the menu and try again."))
             preserve_backup(backup_folder, f"flash-{last_offset:08x}-before-link.bin", last_block)
         for number, group in enumerate(erase_groups):
@@ -611,7 +649,8 @@ def import_rom(source, input_file, backup_folder, report, *, allow_erase=False):
                     reader.program_block(address, pending[address], expected, blank_verified=True)
             if names is not None:
                 updated = apply_menu_names(loader, names, len(names))
-                update_boot_menu(reader, loader, updated, backup_folder, report)
+                before_menu = ERASED_BLOCK if install_menu else loader
+                update_boot_menu(reader, before_menu, updated, backup_folder, report)
                 if link and last_offset == 0:
                     last_block = updated
             if tail in pending:

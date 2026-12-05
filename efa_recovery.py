@@ -8,18 +8,22 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
-from efa import BANK_SIZE, ERASED_BLOCK, FLASH_ERASE_GROUP, ROM_BLOCK, ROM_CAPACITY, SRAM_CAPACITY, menu_records
+from efa import (
+    BANK_SIZE, ERASED_BLOCK, FLASH_ERASE_GROUP, ROM_BLOCK, ROM_CAPACITY, SRAM_CAPACITY,
+    gba_title, menu_records,
+)
 from efa_i18n import tr
 from efa_library import (
-    InvalidTransfer, MENU_NAMES_OFFSET, MENU_NAME_SIZE, apply_menu_names, encoded_menu_name,
+    BOOT_MENU_SIZE, GBA_LOGO_SHA256, InvalidTransfer, MENU_NAMES_OFFSET, MENU_NAME_SIZE,
+    apply_menu_names, boot_menu_names, build_boot_menu, bundled_menu_matches, encoded_menu_name,
+    gba_boot_logo,
     list_roms, read_flash, rewrite_flash_group, supports_menu_names, verified_sram, write_verified_sram,
 )
 
-BOOT_SIZE = 5 * ROM_BLOCK
+BOOT_SIZE = BOOT_MENU_SIZE
 STOCK_BOOT_SIZE = 129548
 STOCK_BOOT_SHA256 = "23b9d77705bb01f6c30057fb978a922a41ef769864b0f948cae0293a2e53c258"
 BOOT_CODE_SHA256 = "5ceaacc6d284d6704bee8eeb13082c2cc34bd9c3dd430fe8a5b8bed58b756070"
-GBA_LOGO_SHA256 = "08a0153cfd6b0ea54b938f7d209933fa849da0d56f5a34c481060c9ff2fad818"
 
 
 def sync_directory(path):
@@ -84,17 +88,24 @@ def save_recovery_backup(folder, action, flash_blocks, sram):
     return target
 
 
-def empty_boot_menu(archive_path):
+def empty_boot_menu(source):
     try:
-        with ZipFile(archive_path) as archive:
-            entry = archive.getinfo("EFABoot.bin")
-            if entry.file_size != STOCK_BOOT_SIZE:
-                raise ValueError(tr("Unexpected EFABoot.bin file size."))
-            stock = archive.read(entry)
+        with source.open("rb") as file:
+            if file.read(4) == b"PK\x03\x04":
+                with ZipFile(file) as archive:
+                    entry = archive.getinfo("EFABoot.bin")
+                    if entry.file_size != STOCK_BOOT_SIZE:
+                        raise ValueError(tr("Unexpected EFABoot.bin file size."))
+                    stock = archive.read(entry)
+            else:
+                file.seek(0)
+                stock = file.read(STOCK_BOOT_SIZE + 1)
+                if len(stock) != STOCK_BOOT_SIZE:
+                    raise ValueError(tr("Unexpected EFABoot.bin file size."))
         if hashlib.sha256(stock).hexdigest() != STOCK_BOOT_SHA256:
             raise ValueError(tr("Unexpected EFABoot.bin version."))
     except (BadZipFile, KeyError, RuntimeError, ValueError) as error:
-        raise InvalidTransfer(tr("Select the original EFA Simple 1.0 ZIP containing EFABoot.bin.")) from error
+        raise InvalidTransfer(tr("Select the original EFA Simple 1.0 EFABoot.bin or ZIP.")) from error
 
     loader = bytearray(stock.ljust(BOOT_SIZE, b"\xff"))
     loader[0xb5] |= 0xc0
@@ -114,41 +125,63 @@ def load_menu_backup(path):
     with path.open("rb") as file:
         loader = file.read(BOOT_SIZE)
     if (len(loader) != BOOT_SIZE or not supports_menu_names(loader)
-            or hashlib.sha256(loader[0xc0:0x4d88]).hexdigest() != BOOT_CODE_SHA256
+            or (not bundled_menu_matches(loader)
+                and hashlib.sha256(loader[0xc0:0x4d88]).hexdigest() != BOOT_CODE_SHA256)
             or hashlib.sha256(loader[4:0xa0]).hexdigest() != GBA_LOGO_SHA256
             or not valid_gba_header(loader[:192], loader[4:0xa0])
             or int.from_bytes(loader[0xb8:0xba], "little") * ROM_BLOCK != BOOT_SIZE
             or loader[0xba] != 0 or loader[0xbe] not in (0xce, 0xcf)):
-        raise InvalidTransfer(tr("Select a flash backup or a backup of the original EFABoot V1.0 menu from this cartridge."))
+        raise InvalidTransfer(tr("Select a flash or GBA menu backup from this cartridge."))
     return loader
 
 
-def menu_for_current_games(reader, loader):
+def menu_for_current_games(reader, loader, *, current_menu=None):
     # Use the saved executable with the current chain, since a backup can predate transfers.
     first_game = reader.read_block(BOOT_SIZE)
-    if first_game == ERASED_BLOCK and loader[0xbe] != 0xcf:
-        raise InvalidTransfer(tr("The first game expected by the backup is missing. Menu recovery was stopped."))
+    expected_flag = (current_menu or loader)[0xbe]
+    if first_game == ERASED_BLOCK and expected_flag != 0xcf:
+        raise InvalidTransfer(tr("The first game in the menu is missing. The menu was left untouched."))
     first_block = bytearray(loader[:ROM_BLOCK])
-    first_block[0xbe] = 0xcf if first_game == ERASED_BLOCK else 0xce
+    if current_menu is not None:
+        first_block[0xbe] = expected_flag
+    else:
+        first_block[0xbe] = 0xcf if first_game == ERASED_BLOCK else 0xce
     try:
         records = list(menu_records(reader, first_block))
     except ValueError as error:
         raise InvalidTransfer(tr("The game list on the cartridge is also damaged. The menu was left untouched.")) from error
-    if (any(not valid_gba_header(header, first_block[4:0xa0]) for _, _, header in records[1:])
+    if (records[-1][2][0xbe] != 0xcf
+            or any(not valid_gba_header(header, first_block[4:0xa0]) for _, _, header in records[1:])
             or sum(header[0xba] * 4096 for _, _, header in records) > SRAM_CAPACITY):
         raise InvalidTransfer(tr("The game list contains invalid headers. The menu was left untouched."))
 
-    names = [encoded_menu_name(header) for _, _, header in records[1:]]
+    if current_menu is not None and supports_menu_names(current_menu):
+        names = boot_menu_names(current_menu, records)
+    else:
+        names = [encoded_menu_name(header) for _, _, header in records[1:]]
     updated = apply_menu_names(first_block, names, len(names)) + loader[ROM_BLOCK:]
     return updated, records
 
 
 def recover_menu(source, menu_backup, backup_folder, report):
-    loader = load_menu_backup(menu_backup)
+    loader = load_menu_backup(menu_backup) if menu_backup else None
     with source.open() as reader:
         report(tr("Checking the menu and installed games"), 0)
-        updated, records = menu_for_current_games(reader, loader)
         before = read_flash(reader, 0, FLASH_ERASE_GROUP)
+        current_menu = None
+        if loader is None:
+            current = before[:ROM_BLOCK]
+            logo = gba_boot_logo(current)
+            if logo is not None and valid_gba_header(current[:192], logo):
+                if (gba_title(current) not in ("EFABoot", "EFANdsBoot")
+                        or int.from_bytes(current[0xb8:0xba], "little") * ROM_BLOCK != BOOT_SIZE
+                        or current[0xba] != 0):
+                    raise InvalidTransfer(tr("This cartridge has a different game layout. The menu was left untouched."))
+                if current[0xbe] in (0xce, 0xcf):
+                    current_menu = current
+            logo = logo or gba_boot_logo(before[BOOT_SIZE:BOOT_SIZE + ROM_BLOCK])
+            loader = build_boot_menu(logo)
+        updated, records = menu_for_current_games(reader, loader, current_menu=current_menu)
         desired = updated + before[BOOT_SIZE:]
         if before == desired:
             return list_roms(reader), None
@@ -177,10 +210,9 @@ def recover_menu(source, menu_backup, backup_folder, report):
             raise ValueError(tr("{0} The previous flash contents were restored. Backup at {1}.", error, backup)) from error
 
 
-def reset_cartridge(source, firmware_archive, backup_folder, report):
-    loader = empty_boot_menu(firmware_archive)
+def reset_cartridge(source, boot_menu, backup_folder, report):
+    loader = empty_boot_menu(boot_menu) if boot_menu else None
     blank_group = ERASED_BLOCK * (FLASH_ERASE_GROUP // ROM_BLOCK)
-    desired_boot = loader + blank_group[BOOT_SIZE:]
     with source.open() as reader:
         sram = verified_sram(reader, report, end=5)
 
@@ -191,6 +223,12 @@ def reset_cartridge(source, firmware_archive, backup_folder, report):
 
         backup = save_recovery_backup(backup_folder, "before-reset", flash_blocks(), sram)
         report(tr("Backup verified at {0}", backup), 50)
+        if loader is None:
+            with (backup / "flash.bin").open("rb") as image:
+                logo = next((logo for block in iter(lambda: image.read(ROM_BLOCK), b"")
+                             if (logo := gba_boot_logo(block))), None)
+            loader = build_boot_menu(logo)
+        desired_boot = loader + blank_group[BOOT_SIZE:]
         try:
             with (backup / "flash.bin").open("rb") as image:
                 original_boot = image.read(FLASH_ERASE_GROUP)

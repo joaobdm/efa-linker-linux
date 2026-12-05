@@ -3,6 +3,7 @@ __pycache__/
 .pytest_cache/
 /ROMs/
 /backups/
+/firmware-local/
 /build/
 /dist/
 *.py[cod]
