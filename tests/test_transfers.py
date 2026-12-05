@@ -298,7 +298,8 @@ class TransferTests(unittest.TestCase):
         (entry,) = list_roms(cart)
         original = cart.sram
         incoming = b"\xa5" * entry.save_size
-        with TemporaryDirectory() as folder:
+        with TemporaryDirectory() as folder, patch("efa_library.datetime") as clock:
+            clock.now.return_value.strftime.return_value = "20261205-120000-000000"
             path = Path(folder) / "new.sav"
             path.write_bytes(incoming)
             backups = Path(folder) / "backups"
@@ -308,6 +309,7 @@ class TransferTests(unittest.TestCase):
             self.assertEqual(cart.sram, original)
             backup = restore_save(cart, entry, path, backups, ignore_progress)
             self.assertEqual(backup.read_bytes(), original)
+            self.assertEqual(len(list(backups.iterdir())), 2)
             self.assertEqual(cart.sram, incoming + original[entry.save_size:])
 
     def test_small_eeprom_save_keeps_the_rest_of_its_allocation(self):

@@ -1,4 +1,5 @@
 #!/bin/sh
 set -eu
 appdir="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
+export FONTCONFIG_FILE="${FONTCONFIG_FILE:-$appdir/usr/share/efa-linker/fonts.conf}"
 exec "$appdir/usr/bin/efa-linker" "$@"

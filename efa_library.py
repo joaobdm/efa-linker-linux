@@ -6,6 +6,7 @@ from datetime import datetime
 import errno
 import hashlib
 import io
+from itertools import count
 import os
 from pathlib import Path
 import re
@@ -203,8 +204,13 @@ def preserve_backup(folder, name, data):
     folder.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     target = folder / f"{stamp}-{name}"
-    backup_file(target, (data,))
-    return target
+    for sequence in count(1):
+        try:
+            backup_file(target, (data,))
+        except FileExistsError:
+            target = folder / f"{stamp}-{sequence}-{name}"
+        else:
+            return target
 
 
 def restore_save(source, entry, input_file, backup_folder, report):

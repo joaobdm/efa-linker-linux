@@ -97,7 +97,8 @@ def freeze(work, libusb, notices, windows):
         (ROOT / "firmware" / "menu.rom", "firmware"), (notices, "licenses"),
     ):
         command += ["--add-data", f"{path}:{target}"]
-    subprocess.run([*command, str(ROOT / "efa_manager.py")], cwd=ROOT, check=True)
+    environment = dict(os.environ, PYINSTALLER_CONFIG_DIR=str(work / "cache"))
+    subprocess.run([*command, str(ROOT / "efa_manager.py")], cwd=ROOT, check=True, env=environment)
 
 
 def make_appimage(work, destination, version):
@@ -109,6 +110,9 @@ def make_appimage(work, destination, version):
     for file in ("AppRun", "efa-linker.desktop"):
         shutil.copy2(ROOT / "packaging" / file, appdir)
     (appdir / "AppRun").chmod(0o755)
+    configuration = appdir / "usr" / "share" / "efa-linker"
+    configuration.mkdir(parents=True)
+    shutil.copy2(ROOT / "packaging" / "fonts.conf", configuration)
     shutil.copy2(ROOT / "assets" / "efa-linker.png", appdir)
     shutil.copy2(ROOT / "70-efa-linker.rules", appdir)
     tool = work / "appimagetool"
@@ -126,7 +130,8 @@ def make_appimage(work, destination, version):
 def smoke_test(artifact, work):
     result = work / "self-test.txt"
     result.unlink(missing_ok=True)
-    environment = dict(os.environ, QT_QPA_PLATFORM="offscreen", APPIMAGE_EXTRACT_AND_RUN="1")
+    environment = dict(os.environ, QT_QPA_PLATFORM="offscreen", APPIMAGE_EXTRACT_AND_RUN="1",
+                       XDG_CACHE_HOME=str(work / "smoke-cache"))
     result_code = subprocess.run([artifact, "--self-test", result], timeout=100, env=environment).returncode
     output = result.read_text(encoding="utf-8") if result.is_file() else ""
     print(output, end="", flush=True)

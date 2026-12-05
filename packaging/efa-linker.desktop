@@ -5,5 +5,5 @@ Comment=Manage games and saves on an EFA-Linker Simple cartridge
 Comment[pt_BR]=Gerencie jogos e saves do cartucho EFA-Linker Simple
 Exec=efa-linker
 Icon=efa-linker
-Categories=Game;Utility;
+Categories=Game;
 Terminal=false
