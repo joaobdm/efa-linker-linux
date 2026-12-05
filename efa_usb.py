@@ -9,6 +9,7 @@ import sys
 import time
 
 from efa import BOOT_ID, CPUCS, SIMPLE_ID, SimpleCart, firmware_chunks
+from efa_i18n import tr
 
 
 # The revision distinguishes this RAM image from the stock Windows firmware
@@ -60,9 +61,9 @@ def load_libusb():
             return load(name)
         except OSError:
             pass
-    detail = ("Coloque libusb-1.0.dll ao lado de efa_manager.py."
-              if windows else "Instale libusb 1.0 pelo gerenciador de pacotes.")
-    raise UsbError(-12, "libusb 1.0 indisponível", detail)
+    detail = (tr("Place libusb-1.0.dll next to efa_manager.py.")
+              if windows else tr("Install libusb 1.0 using your package manager."))
+    raise UsbError(-12, tr("libusb 1.0 is unavailable"), detail)
 
 
 class Usb:
@@ -97,15 +98,15 @@ class Usb:
             return result
         detail = self.error_name(result).decode("ascii")
         if sys.platform == "win32" and result in (-3, -5, -12):
-            detail += ". Verifique o WinUSB para os dois IDs do EFA"
+            detail += tr(". Check the WinUSB driver for both EFA device IDs")
         elif sys.platform == "linux" and result == -3:
-            detail += ". Verifique a regra udev e reconecte o cartucho"
+            detail += tr(". Check the udev rule and reconnect the cartridge")
         raise UsbError(result, operation, detail)
 
     @contextmanager
     def context(self):
         context = c.c_void_p()
-        self.check(self.init(c.byref(context)), "Falha ao iniciar libusb")
+        self.check(self.init(c.byref(context)), tr("Could not initialize libusb"))
         try:
             yield context
         finally:
@@ -114,7 +115,7 @@ class Usb:
     @contextmanager
     def device_list(self, context):
         devices = c.POINTER(c.c_void_p)()
-        count = self.check(self.get_device_list(context, c.byref(devices)), "Falha ao listar USB")
+        count = self.check(self.get_device_list(context, c.byref(devices)), tr("Could not list USB devices"))
         try:
             yield (devices[i] for i in range(count))
         finally:
@@ -143,10 +144,10 @@ class Usb:
         with self.device_list(context) as raw_devices:
             for raw in raw_devices:
                 if self.identify(raw) == device:
-                    self.check(self.open(raw, c.byref(handle)), f"Falha ao abrir USB em {device.port_name}")
+                    self.check(self.open(raw, c.byref(handle)), tr("Could not open USB on port {0}", device.port_name))
                     break
             else:
-                raise UsbError(-4, "Cartucho desconectado", "Reconecte o EFA e atualize a lista")
+                raise UsbError(-4, tr("Cartridge disconnected"), tr("Reconnect the EFA and refresh the list"))
         transport = UsbTransport(self, handle)
         try:
             yield transport
@@ -163,17 +164,17 @@ class UsbTransport:
         self.claimed = False
 
     def claim(self):
-        self.usb.check(self.usb.claim_interface(self.handle, 0), "Falha ao reservar a interface USB")
+        self.usb.check(self.usb.claim_interface(self.handle, 0), tr("Could not claim the USB interface"))
         self.claimed = True
 
     def control(self, direction, address, data):
         buffer = (c.c_uint8 * len(data)).from_buffer_copy(data)
         count = self.usb.check(
             self.usb.control_transfer(self.handle, direction, 0xa0, address, 0, buffer, len(data), 1000),
-            f"Falha ao acessar a RAM em 0x{address:04x}",
+            tr("Could not access RAM at 0x{0:04x}", address),
         )
         if count != len(data):
-            raise ValueError(f"Transferência de RAM incompleta em 0x{address:04x}.")
+            raise ValueError(tr("Incomplete RAM transfer at 0x{0:04x}.", address))
         return bytes(buffer)
 
     def bulk(self, endpoint, data):
@@ -181,10 +182,10 @@ class UsbTransport:
         count = c.c_int()
         self.usb.check(
             self.usb.bulk_transfer(self.handle, endpoint, buffer, len(data), c.byref(count), 3000),
-            f"Falha no endpoint 0x{endpoint:02x}",
+            tr("Transfer failed on endpoint 0x{0:02x}", endpoint),
         )
         if endpoint < 0x80 and count.value != len(data):
-            raise ValueError(f"Transferência USB incompleta no endpoint 0x{endpoint:02x}.")
+            raise ValueError(tr("Incomplete USB transfer on endpoint 0x{0:02x}.", endpoint))
         return bytes(buffer[:count.value])
 
 
@@ -197,7 +198,7 @@ def manager_firmware(archive):
         if 0 <= index <= len(data) - 2 and data[index:index + 2] == b"\x00\x00":
             data[index:index + 2] = MANAGER_ID[2].to_bytes(2, "little")
             return chunks
-    raise ValueError("Descritor do firmware EFA Simple inesperado.")
+    raise ValueError(tr("Unexpected EFA Simple firmware descriptor."))
 
 
 def discover():
@@ -208,7 +209,7 @@ def discover():
 
 def initialize(device, archive):
     if device.identity != BOOT_ID:
-        raise ValueError("Reconecte o cartucho para inicializá-lo com o firmware do aplicativo.")
+        raise ValueError(tr("Reconnect the cartridge to load the application's firmware."))
     chunks = manager_firmware(archive)
     usb = Usb()
     with usb.context() as context:
@@ -218,9 +219,9 @@ def initialize(device, archive):
                 for address, data in chunks:
                     transport.control(0x40, address, data)
                     if transport.control(0xc0, address, bytes(len(data))) != data:
-                        raise ValueError(f"O conteúdo da RAM divergiu em 0x{address:04x}.")
+                        raise ValueError(tr("RAM readback mismatch at 0x{0:04x}.", address))
             except (OSError, ValueError) as error:
-                raise ValueError(f"{error} Reconecte o cartucho antes de tentar novamente.") from error
+                raise ValueError(tr("{0} Reconnect the cartridge before trying again.", error)) from error
             try:
                 transport.control(0x40, CPUCS, b"\x00")
             except UsbError as error:
@@ -232,7 +233,7 @@ def initialize(device, archive):
                 if current.location == device.location and current.identity == MANAGER_ID:
                     return current
             time.sleep(0.2)
-    raise ValueError("O EFA não reapareceu com o firmware do aplicativo. Verifique o driver USB.")
+    raise ValueError(tr("The EFA did not reappear with the application's firmware. Check the USB driver."))
 
 
 @dataclass(frozen=True)
@@ -250,7 +251,8 @@ class Cartridge:
     @contextmanager
     def open(self):
         if self.device.identity != MANAGER_ID:
-            raise ValueError("Inicialize o EFA com o firmware do aplicativo.")
+            raise ValueError(tr("Load the application's firmware onto the EFA."))
         usb = Usb()
         with usb.context() as context, usb.connect(context, self.device) as transport:
-            yield SimpleCart(transport=transport)
+            with SimpleCart(transport=transport).activity() as cart:
+                yield cart

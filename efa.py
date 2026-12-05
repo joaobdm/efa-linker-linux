@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Diagnóstico USB e inicialização em RAM do Cypress EZ-USB FX1."""
+"""USB diagnostics and RAM initialization for the Cypress EZ-USB FX1."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import ctypes
 import errno
 from dataclasses import dataclass
@@ -17,6 +17,8 @@ import tempfile
 import time
 from zipfile import BadZipFile, ZipFile
 
+from efa_i18n import LANGUAGES, set_language, tr
+
 if sys.platform == "linux":
     import fcntl
     import pwd
@@ -28,9 +30,14 @@ SIMPLE_DRIVER_SHA256 = "f81eec56ce0f2e50047e8f83c759607fd971f812cb9d1999a3bd5e0b
 CPUCS = 0xE600
 RAM_RANGES = ((0x0000, 0x4000), (0xE000, 0xE200))
 ROM_BLOCK = 0x8000
+FLASH_ERASE_GROUP = 0x40000
+FLASH_PARAMETER_BLOCK = 0x10000
 BANK_SIZE = 0x2000000
 ROM_CAPACITY = 2 * BANK_SIZE
 SRAM_CAPACITY = 0x80000
+ERASED_BLOCK = b"\xff" * ROM_BLOCK
+LED_IDLE = b"\x06"  # Green on the EFA Simple.
+LED_BUSY = b"\x05"  # Red on the EFA Simple.
 
 
 def descriptors(data):
@@ -38,20 +45,20 @@ def descriptors(data):
     while offset < len(data):
         length = data[offset]
         if length < 2 or offset + length > len(data):
-            raise ValueError("Descritor USB truncado.")
+            raise ValueError(tr("Truncated USB descriptor."))
         yield data[offset:offset + length]
         offset += length
 
 
 def usb_identity(device_descriptor):
     if len(device_descriptor) < 18 or device_descriptor[:2] != b"\x12\x01":
-        raise ValueError("Descritor USB de dispositivo inválido.")
+        raise ValueError(tr("Invalid USB device descriptor."))
     return struct.unpack_from("<HHH", device_descriptor, 8)
 
 
 def devices(port=None):
     if port is not None and (not port or not set(port) <= set("0123456789-.")):
-        raise ValueError("Use o nome da porta em sysfs, por exemplo 1-3.")
+        raise ValueError(tr("Use the port name from sysfs, such as 1-3."))
     paths = (USB_SYSFS / port,) if port else sorted(USB_SYSFS.glob("[0-9]*"))
     for path in paths:
         try:
@@ -72,15 +79,16 @@ def devices(port=None):
 def describe(device):
     port, node, data = device
     vid, pid, revision = usb_identity(data)
-    print(f"Porta {port}  USB {vid:04x}:{pid:04x}  revisão {revision:04x}")
-    print(f"{node}  ({'visível' if node.exists() else 'fora do ambiente atual'})")
+    print(tr("Port {0}  USB {1:04x}:{2:04x}  revision {3:04x}", port, vid, pid, revision))
+    visibility = tr("visible") if node.exists() else tr("unavailable in the current environment")
+    print(f"{node}  ({visibility})")
     for item in descriptors(data):
         if item[1] == 4 and len(item) >= 9:
-            print(f"  Interface {item[2]}, alternativa {item[3]}, classe {item[5]:02x}")
+            print(tr("  Interface {0}, alternate setting {1}, class {2:02x}", item[2], item[3], item[5]))
         if item[1] == 5 and len(item) >= 7:
-            kind = ("controle", "isócrono", "bulk", "interrupção")[item[3] & 3]
+            kind = ("controle", tr("isochronous"), "bulk", tr("interrupt"))[item[3] & 3]
             size, = struct.unpack_from("<H", item, 4)
-            print(f"    Endpoint 0x{item[2]:02x} {kind}, {size & 0x7ff} bytes/pacote")
+            print(tr("    Endpoint 0x{0:02x} {1}, {2} bytes per packet", item[2], kind, size & 2047))
 
 
 def read_hex(raw):
@@ -91,10 +99,10 @@ def read_hex(raw):
         if not line:
             continue
         if ended or not line.startswith(":"):
-            raise ValueError(f"Intel HEX inválido na linha {line_no}.")
+            raise ValueError(tr("Invalid Intel HEX at line {0}.", line_no))
         record = bytes.fromhex(line[1:])
         if len(record) < 5 or len(record) != record[0] + 5 or sum(record) & 0xff:
-            raise ValueError(f"Tamanho ou checksum inválido na linha {line_no}.")
+            raise ValueError(tr("Invalid size or checksum at line {0}.", line_no))
         offset, kind = struct.unpack_from(">HB", record, 1)
         data = record[4:-1]
         if kind == 0:
@@ -104,36 +112,36 @@ def read_hex(raw):
         elif kind in (2, 4) and len(data) == 2 and not offset:
             base = int.from_bytes(data, "big") << (4 if kind == 2 else 16)
         else:
-            raise ValueError(f"Registro Intel HEX não suportado na linha {line_no}.")
+            raise ValueError(tr("Unsupported Intel HEX record at line {0}.", line_no))
     if not ended:
-        raise ValueError("Intel HEX sem registro de fim.")
+        raise ValueError(tr("Missing Intel HEX end record."))
 
 
 def read_iic(raw):
     # C2 header followed by big-endian (length, address) records and a reset byte.
     if raw[:1] != b"\xc2" or raw[-5:] != b"\x80\x01\xe6\x00\x00":
-        raise ValueError("Esperada imagem Cypress IIC C2 com registro final de reset.")
+        raise ValueError(tr("Expected a Cypress IIC C2 image with a final reset record."))
     offset = 8
     end = len(raw) - 5
     while offset + 4 <= end:
         length, address = struct.unpack_from(">HH", raw, offset)
         offset += 4
         if not 0 < length <= end - offset:
-            raise ValueError("Registro IIC truncado ou vazio.")
+            raise ValueError(tr("Truncated or empty IIC record."))
         yield address, raw[offset:offset + length]
         offset += length
     if offset != end:
-        raise ValueError("Imagem IIC truncada.")
+        raise ValueError(tr("Truncated IIC image."))
 
 
 def read_simple_driver(raw):
     with ZipFile(io.BytesIO(raw)) as archive:
         entry = archive.getinfo("Driver/efasinit.sys")
         if entry.file_size != 11815:
-            raise ValueError("Tamanho inesperado de efasinit.sys.")
+            raise ValueError(tr("Unexpected efasinit.sys file size."))
         driver = archive.read(entry)
     if hashlib.sha256(driver).hexdigest() != SIMPLE_DRIVER_SHA256:
-        raise ValueError("Esta versão de efasinit.sys ainda não foi analisada.")
+        raise ValueError(tr("This version of efasinit.sys is unsupported."))
 
     # The verified driver embeds 22-byte records. Its final image starts at
     # file offset 0x8a0, and every data record is sent with the FX1 A0 request.
@@ -155,7 +163,7 @@ def fix_simple_bulk_in(memory):
     for address, (before, after) in patches.items():
         expected = bytes.fromhex(before)
         if bytes(memory.get(address + i, 0) for i in range(len(expected))) != expected:
-            raise ValueError("Instrução inesperada no firmware do EFA Simple.")
+            raise ValueError(tr("Unexpected instruction in the EFA Simple firmware."))
         memory.update(enumerate(bytes.fromhex(after), address))
 
     helper = bytes.fromhex(
@@ -176,15 +184,35 @@ def fix_simple_bulk_in(memory):
         "02 0c 3e"    # LJMP original ISR cleanup and return
     )
     if any(address in memory for address in range(0x1200, 0x1200 + len(helper))):
-        raise ValueError("A imagem do EFA ocupa a área do ajuste USB.")
+        raise ValueError(tr("The EFA image overlaps the USB patch area."))
     memory.update(enumerate(helper, 0x1200))
+
+
+def fix_simple_led(memory):
+    # PA0 strobes the bus. PA6 and PA7 select the LED color through commands 05 and 06.
+    # The stock strobes write all of IOA, so change them to modify only PA0.
+    strobes = (
+        0x00d5, 0x00d8, 0x0167, 0x016a, 0x01ef, 0x01f2, 0x0275, 0x0278, 0x02e2, 0x02e5,
+        0x0323, 0x0329, 0x032c, 0x0332, 0x0338, 0x033b, 0x0344, 0x0347,
+        0x0618, 0x0621, 0x0624, 0x0630, 0x0633, 0x063f, 0x0642,
+        0x0d85, 0x0d8b, 0x0d8e, 0x0d94, 0x0d9a, 0x0d9d, 0x0da6, 0x0da9,
+        0x0e57, 0x0e5c, 0x0e5f, 0x0e67, 0x0e6a, 0x0e72, 0x0e75, 0x0e90, 0x0e93,
+        0x1098, 0x109e, 0x10a1, 0x10aa, 0x10ad, 0x10b6, 0x10b9, 0x1166, 0x116b, 0x116e,
+    )
+    for address in strobes:
+        value = memory.get(address + 2)
+        if (memory.get(address) != 0x75 or memory.get(address + 1) != 0x80
+                or value not in (0x42, 0x43, 0x82, 0x83)):
+            raise ValueError(tr("Unexpected IOA instruction in the EFA Simple firmware."))
+        # ORL IOA,#1 or ANL IOA,#fe uses the port's output latch.
+        memory.update(enumerate(b"\x43\x80\x01" if value & 1 else b"\x53\x80\xfe", address))
 
 
 def firmware_chunks(raw, fix_bulk_in=False):
     if raw.startswith(b"PK\x03\x04"):
         records = read_simple_driver(raw)
     elif fix_bulk_in:
-        raise ValueError("O ajuste USB exige o pacote Simple 1.0 analisado.")
+        raise ValueError(tr("The USB patch requires the verified EFA Simple 1.0 archive."))
     elif raw.lstrip().startswith(b":"):
         records = read_hex(raw)
     else:
@@ -193,14 +221,15 @@ def firmware_chunks(raw, fix_bulk_in=False):
     for address, data in records:
         if not any(start <= address < address + len(data) <= end
                    for start, end in RAM_RANGES):
-            raise ValueError(f"Registro fora da RAM interna do FX1 em 0x{address:04x}.")
+            raise ValueError(tr("Record outside the FX1 internal RAM at 0x{0:04x}.", address))
         for offset, byte in enumerate(data, address):
             if memory.setdefault(offset, byte) != byte:
-                raise ValueError(f"Dados conflitantes no endereço 0x{offset:04x}.")
+                raise ValueError(tr("Conflicting data at address 0x{0:04x}.", offset))
     if not all(address in memory for address in range(3)):
-        raise ValueError("Imagem sem vetor de reset em 0x0000.")
+        raise ValueError(tr("The image is missing the reset vector at 0x0000."))
     if fix_bulk_in:
         fix_simple_bulk_in(memory)
+        fix_simple_led(memory)
 
     chunks = []
     for address, byte in sorted(memory.items()):
@@ -247,7 +276,7 @@ def ram_transfer(fd, address, data, *, read=False):
                           1000, ctypes.addressof(buffer))
     count = usb_ioctl(fd, 3, 0, transfer)
     if count != len(buffer):
-        raise ValueError(f"Transferência USB incompleta em 0x{address:04x}.")
+        raise ValueError(tr("Incomplete USB transfer at 0x{0:04x}.", address))
     return bytes(buffer)
 
 
@@ -256,14 +285,14 @@ def open_device(port, identity):
     attached = list(devices(port))
     if not attached or usb_identity(attached[0][2]) != identity:
         vid, pid, revision = identity
-        raise ValueError(f"A porta {port} não contém {vid:04x}:{pid:04x} rev. {revision:04x}.")
+        raise ValueError(tr("Device {1:04x}:{2:04x} rev. {3:04x} is unavailable on port {0}.", port, vid, pid, revision))
     _, node, _ = attached[0]
     if not node.exists():
-        raise ValueError(f"{node} está fora do ambiente atual. Execute no Fedora anfitrião.")
+        raise ValueError(tr("{0} is unavailable in this environment. Run the command on the Fedora host.", node))
 
     with node.open("r+b", buffering=0) as usb:
         if usb_identity(usb.read(18)) != identity:
-            raise ValueError("O dispositivo mudou antes da abertura USB.")
+            raise ValueError(tr("The device changed before USB could open it."))
         yield usb.fileno(), node
 
 
@@ -274,9 +303,9 @@ def boot(port, chunks, expected=None):
             for address, data in chunks:
                 ram_transfer(fd, address, data)
                 if ram_transfer(fd, address, bytes(len(data)), read=True) != data:
-                    raise ValueError(f"A RAM retornou dados diferentes em 0x{address:04x}.")
+                    raise ValueError(tr("RAM readback mismatch at 0x{0:04x}.", address))
         except (OSError, ValueError) as exc:
-            raise ValueError(f"{exc} Reconecte o USB para reiniciar o FX1.") from exc
+            raise ValueError(tr("{0} Reconnect USB to reset the FX1.", exc)) from exc
 
         try:
             ram_transfer(fd, CPUCS, b"\x00")
@@ -291,12 +320,12 @@ def boot(port, chunks, expected=None):
                 describe(attached)
                 actual = usb_identity(attached[2])
                 if actual == BOOT_ID:
-                    raise ValueError("O Cypress reapareceu com o ID de inicialização.")
+                    raise ValueError(tr("The Cypress device reappeared with its boot ID."))
                 if expected and actual != expected:
-                    raise ValueError("A identidade USB após a inicialização é inesperada.")
+                    raise ValueError(tr("Unexpected USB identity after initialization."))
                 return
         time.sleep(0.2)
-    raise ValueError("O FX1 ainda não voltou com um novo endereço USB. Reconecte o cabo.")
+    raise ValueError(tr("The FX1 has not reappeared at a new USB address. Reconnect the cable."))
 
 
 def bulk_transfer(fd, endpoint, data):
@@ -307,7 +336,7 @@ def bulk_transfer(fd, endpoint, data):
     except OSError as exc:
         raise ValueError(f"Endpoint 0x{endpoint:02x}, {len(data)} bytes: {exc.strerror}") from exc
     if not endpoint & 0x80 and count != len(buffer):
-        raise ValueError(f"Envio USB incompleto no endpoint 0x{endpoint:02x} ({count} bytes).")
+        raise ValueError(tr("Incomplete USB write to endpoint 0x{0:02x} ({1} bytes).", endpoint, count))
     return bytes(buffer[:count])
 
 
@@ -344,8 +373,19 @@ class SimpleCart:
     def __init__(self, fd=None, *, transport=None):
         self.transport = transport if transport is not None else UsbfsTransport(fd)
         self.bank = None
+        self.program_banks = set()
         self.transport.claim()
-        self.transport.bulk(0x01, b"\x05")
+        self.transport.bulk(0x01, LED_IDLE)
+
+    @contextmanager
+    def activity(self):
+        try:
+            self.transport.bulk(0x01, LED_BUSY)
+            yield self
+        finally:
+            # Preserve the result of the transfer if the USB link has gone away.
+            with suppress(OSError, ValueError):
+                self.transport.bulk(0x01, LED_IDLE)
 
     def select_bank(self, bank):
         if bank != self.bank:
@@ -354,7 +394,7 @@ class SimpleCart:
 
     def read_block(self, offset):
         if offset % ROM_BLOCK or not 0 <= offset < ROM_CAPACITY:
-            raise ValueError("O endereço deve estar alinhado a 32 KiB dentro dos 64 MiB.")
+            raise ValueError(tr("The address must be 32 KiB aligned and within the 64 MiB range."))
         bank, index = divmod(offset, BANK_SIZE)
         self.select_bank(bank)
         result = bytearray()
@@ -363,7 +403,7 @@ class SimpleCart:
             self.transport.bulk(0x01, b"\x01" + word)
             reply = self.transport.bulk(0x81, bytes(ROM_BLOCK // 2))
             if len(reply) != ROM_BLOCK // 2:
-                raise ValueError(f"Resposta de {len(reply)} bytes em 0x{offset + relative:08x}.")
+                raise ValueError(tr("Received a {0}-byte response at 0x{1:08x}.", len(reply), offset + relative))
             result.extend(deinterleave(reply))
         return result
 
@@ -375,9 +415,21 @@ class SimpleCart:
             self.transport.bulk(0x01, b"\x03" + offset.to_bytes(4, "little"))
             reply = self.transport.bulk(0x81, bytes(ROM_BLOCK // 2))
             if len(reply) != ROM_BLOCK // 2:
-                raise ValueError(f"Leitura SRAM incompleta no endereço 0x{offset:05x}.")
+                raise ValueError(tr("Incomplete SRAM read at address 0x{0:05x}.", offset))
             data.extend(reply)
         return data
+
+    def write_sram(self, offset, data):
+        if (not data or offset % 64 or len(data) % 64
+                or not 0 <= offset <= SRAM_CAPACITY - len(data)):
+            raise ValueError(tr("SRAM writes require a 64-byte-aligned range."))
+        self.select_bank(0)
+        # The legacy firmware consumes a complete 64-byte EP4 packet at a time.
+        for relative in range(0, len(data), ROM_BLOCK // 2):
+            address = offset + relative
+            self.transport.bulk(0x01, b"\x04" + address.to_bytes(4, "little"))
+            time.sleep(0.008)
+            self.transport.bulk(0x04, data[relative:relative + ROM_BLOCK // 2])
 
     def flash_command(self, word, value):
         self.transport.bulk(0x01, b"\x19" + word.to_bytes(3, "little")
@@ -387,11 +439,11 @@ class SimpleCart:
         self.transport.bulk(0x01, b"\x1a" + word.to_bytes(3, "little"))
         response = self.transport.bulk(0x81, bytes(64))
         if len(response) != 64:
-            raise ValueError(f"Resposta incompleta da flash no endereço 0x{word:06x}.")
+            raise ValueError(tr("Incomplete flash response at address 0x{0:06x}.", word))
         return int.from_bytes(response[:2], "little")
 
-    def flash_ids(self):
-        self.select_bank(0)
+    def flash_ids(self, bank=0):
+        self.select_bank(bank)
         slots = (0, 0x1000, 0x2000, 0x3000)
         try:
             for word in slots:
@@ -405,65 +457,155 @@ class SimpleCart:
         self.flash_command(word, 0x60)
         self.flash_command(word, 0x01 if locked else 0xd0)
 
-    def program_test_block(self, offset, image):
-        if len(image) != ROM_BLOCK or offset % ROM_BLOCK or not 0 <= offset < BANK_SIZE:
-            raise ValueError("É necessário um bloco de 32 KiB alinhado no primeiro banco.")
-        self.select_bank(0)
-        blank = b"\xff" * ROM_BLOCK
-        if self.read_block(offset) != blank:
-            raise ValueError("O bloco de teste contém dados.")
-        ids = self.flash_ids()
-        print(f"IDs da flash: {[(hex(maker), hex(model)) for maker, model in ids]}", flush=True)
-        if ids != [(0x0089, 0x8816)] * 4:
-            raise ValueError("A identificação da flash não confirma a Intel 28F256L30-B.")
-        if self.read_block(offset) != blank:
-            raise ValueError("O bloco mudou depois de consultar os IDs da flash.")
+    def prepare_flash(self, bank):
+        if bank in self.program_banks:
+            return
+        if self.flash_ids(bank) != [(0x0089, 0x8816)] * 4:
+            raise ValueError(tr("Bank {0} was not identified as Intel 28F256L30-B flash.", bank))
+        # The two-lane setup used by the Simple 1.0 client.
+        for word, value in ((0xff0000, 0xd2ff), (0, 0x15ff), (0x10000, 0xd2ff),
+                            (0x20000, 0x15ff), (0x150000, 0xe2ff), (0xfe0000, 0x15ff)):
+            self.flash_command(word, value)
+        self.program_banks.add(bank)
 
-        block_word = (offset // 2) & ~0xffff
-        lanes = (block_word, block_word + 0x1000)
-        unlocked = []
+    @contextmanager
+    def unlocked_flash(self, lanes):
+        relock = []
         try:
-            # Mapping sequence from the two-lane Intel routine in Simple 1.0.
-            for word, value in ((0xff0000, 0xd2ff), (0, 0x15ff), (0x10000, 0xd2ff),
-                                (0x20000, 0x15ff), (0x150000, 0xe2ff), (0xfe0000, 0x15ff)):
-                self.flash_command(word, value)
             for word in lanes:
                 self.flash_command(word, 0x50)
-                self.flash_lock(word, locked=False)
-                unlocked.append(word)
                 self.flash_command(word, 0x90)
                 try:
-                    status = self.flash_word(word + 2)
+                    if self.flash_word(word + 2) & 1:
+                        relock.append(word)
+                        self.flash_lock(word, locked=False)
+                        self.flash_command(word, 0x90)
+                        if self.flash_word(word + 2) & 1:
+                            raise ValueError(tr("The Intel block at 0x{0:06x} is still locked.", word))
                 finally:
                     self.flash_command(word, 0xff)
-                if status & 1:
-                    raise ValueError(f"O bloco Intel em 0x{word:06x} continua protegido.")
-            print("Bloco Intel desbloqueado, enviando os dados.", flush=True)
-            for delta in (0, ROM_BLOCK // 2):
-                part = image[delta:delta + ROM_BLOCK // 2]
-                if part == blank[:len(part)]:
+            yield
+        except (OSError, ValueError):
+            self.program_banks.discard(self.bank)
+            try:
+                for word in lanes:
+                    self.flash_command(word, 0xff)
+                self.relock_flash(relock)
+            except (OSError, ValueError):
+                pass  # Preserve the original transfer error.
+            raise
+        self.relock_flash(relock)
+
+    def relock_flash(self, lanes):
+        for word in lanes:
+            self.flash_lock(word, locked=True)
+            self.flash_command(word, 0xff)
+
+    @staticmethod
+    def flash_block_size(index):
+        # The bottom parameter blocks of the L30-B are smaller than main blocks.
+        return FLASH_PARAMETER_BLOCK if index < FLASH_ERASE_GROUP else 0x20000
+
+    def program_block(self, offset, before, image, *, blank_verified=False):
+        """Verify the result, reusing a blank check only from the current USB session."""
+        if (len(image) != ROM_BLOCK or len(before) != ROM_BLOCK or offset % ROM_BLOCK
+                or not 0 <= offset < ROM_CAPACITY):
+            raise ValueError(tr("Flash writes require aligned 32 KiB blocks within the cartridge."))
+        blank = before == ERASED_BLOCK
+        if blank_verified and not blank:
+            raise ValueError(tr("The previously verified block must be erased."))
+        if not blank and any((old & new) != new for old, new in zip(before, image)):
+            raise ValueError(tr("This change requires erasing a flash sector."))
+        if not blank_verified and self.read_block(offset) != before:
+            raise ValueError(tr("Block 0x{0:08x} changed before programming.", offset))
+        if before == image:
+            return
+        bank, index = divmod(offset, BANK_SIZE)
+        self.select_bank(bank)
+        self.prepare_flash(bank)
+        block_size = self.flash_block_size(index)
+        block_word = index // block_size * block_size // 2
+        lanes = (block_word, block_word + 0x1000)
+        with self.unlocked_flash(lanes):
+            half = ROM_BLOCK // 2
+            for delta in (0, half):
+                old = before[:half] if blank else interleave(before[delta:delta + half])
+                new = interleave(image[delta:delta + half])
+                changed = [i for i in range(0, half, 64) if old[i:i + 64] != new[i:i + 64]]
+                if not changed:
                     continue
-                word = ((offset + delta) // 2).to_bytes(3, "little")
-                self.transport.bulk(0x01, b"\x02" + word + b"\x68\x00\x00")
+                start, end = changed[0], changed[-1] + 64
+                word = (index + delta) // 2 + start // 4
+                self.transport.bulk(0x01, b"\x02" + word.to_bytes(3, "little") + b"\x68\x00\x00")
                 time.sleep(0.01)
-                self.transport.bulk(0x04, interleave(part))
-            print("Transferência concluída, lendo de volta.", flush=True)
-            time.sleep(0.05)
+                self.transport.bulk(0x04, new[start:end])
+                # USB acknowledges the last packet before the firmware finishes programming it.
+                time.sleep(0.01)
             for word in lanes:
                 self.flash_command(word, 0xff)
             if self.read_block(offset) != image:
-                raise ValueError("A leitura de verificação do bloco programado divergiu.")
-        except (OSError, ValueError):
-            for word in unlocked:
-                try:
-                    self.flash_lock(word, locked=True)
-                    self.flash_command(word, 0xff)
-                except (OSError, ValueError):
-                    break  # Preserve the error from the failed operation.
-            raise
-        for word in unlocked:
-            self.flash_lock(word, locked=True)
-            self.flash_command(word, 0xff)
+                raise ValueError(tr("Flash readback mismatch at block 0x{0:08x}.", offset))
+
+    def erase_boot_sector(self, snapshot):
+        addresses = range(0, FLASH_PARAMETER_BLOCK, ROM_BLOCK)
+        if (len(snapshot) != FLASH_PARAMETER_BLOCK or
+                any(self.read_block(address) != snapshot[address:address + ROM_BLOCK]
+                    for address in addresses)):
+            raise ValueError(tr("The first flash sector changed after the backup."))
+        self.prepare_flash(0)
+        self.erase_flash_at_word(0)
+        if any(self.read_block(address) != ERASED_BLOCK for address in addresses):
+            raise ValueError(tr("The first flash sector did not read back as erased."))
+
+    def erase_flash_at_word(self, word):
+        lanes = (word, word + 0x1000)
+        with self.unlocked_flash(lanes):
+            for lane in lanes:
+                self.flash_command(lane, 0x20)
+                self.flash_command(lane, 0xd0)
+            for lane in lanes:
+                self.flash_command(lane, 0x70)
+                deadline = time.monotonic() + 10
+                while True:
+                    status = self.flash_word(lane)
+                    if status & 0x80:
+                        if status & 0x3a:
+                            raise ValueError(tr("The flash reported erase error 0x{0:04x}.", status))
+                        self.flash_command(lane, 0xff)
+                        break
+                    if time.monotonic() >= deadline:
+                        raise ValueError(tr("Flash erase timed out at 0x{0:06x}.", lane))
+                    time.sleep(0.025)
+
+    def erase_flash_group(self, offset, snapshot):
+        if (len(snapshot) != FLASH_ERASE_GROUP or offset % FLASH_ERASE_GROUP
+                or not 0 <= offset <= ROM_CAPACITY - FLASH_ERASE_GROUP):
+            raise ValueError(tr("Erasing requires an aligned 256 KiB group."))
+        addresses = range(offset, offset + FLASH_ERASE_GROUP, ROM_BLOCK)
+        if any(self.read_block(address) != snapshot[address - offset:address - offset + ROM_BLOCK]
+               for address in addresses):
+            raise ValueError(tr("Group 0x{0:08x} changed after the backup.", offset))
+
+        bank, index = divmod(offset, BANK_SIZE)
+        self.prepare_flash(bank)
+        # Probe the erase addresses because an earlier command may already
+        # have cleared the next region on the same die.
+        block_size = self.flash_block_size(index)
+        blank = b"\xff" * block_size
+        erased = False
+        for delta in range(0, FLASH_ERASE_GROUP, block_size):
+            if snapshot[delta:delta + block_size] == blank:
+                continue
+            if erased and all(self.read_block(address) == ERASED_BLOCK
+                              for address in range(offset + delta, offset + delta + block_size, ROM_BLOCK)):
+                continue
+            self.erase_flash_at_word((index + delta) // 2)
+            erased = True
+        if any(self.read_block(address) != ERASED_BLOCK for address in addresses):
+            raise ValueError(tr("Group 0x{0:08x} did not read back as erased.", offset))
+
+    def program_test_block(self, offset, image):
+        self.program_block(offset, ERASED_BLOCK, image)
 
 
 def gba_title(header):
@@ -472,12 +614,12 @@ def gba_title(header):
 
 def show_header(header):
     if header == b"\xff" * len(header):
-        print("Área apagada (0xff).")
+        print(tr("Erased area (0xff)."))
         return
     title = gba_title(header)
     code = header[0xac:0xb0].decode("ascii", errors="backslashreplace")
     valid = header[0xb2] == 0x96 and ((-sum(header[0xa0:0xbd]) - 0x19) & 0xff) == header[0xbd]
-    print(f"Título {title!r}  código {code!r}  checksum {'válido' if valid else 'inválido'}")
+    print(tr("Title {0!r}  code {1!r}  checksum {2}", title, code, tr("valid") if valid else tr("invalid")))
     for offset in range(0, len(header), 16):
         print(f"{offset:04x}  {header[offset:offset + 16].hex(' ')}")
 
@@ -492,12 +634,11 @@ class RomEntry:
     save_size: int
 
 
-def menu_entries(cart, first_block):
+def menu_records(cart, first_block):
     block = first_block
     offset = 0
-    save_offset = 0
     for _ in range(65):
-        if block == b"\xff" * ROM_BLOCK:
+        if block == ERASED_BLOCK:
             return
         header = block[:192]
         size = int.from_bytes(header[0xb8:0xba], "little") * ROM_BLOCK
@@ -505,22 +646,28 @@ def menu_entries(cart, first_block):
         # The EFA client stores the next ROM immediately after each
         # header's padded length. 0xce continues, 0xcf ends the list.
         if header[0xb2] not in (0x96, 0x97) or flag not in (0xce, 0xcf) or not size:
-            raise ValueError(f"Formato de menu EFA não reconhecido em 0x{offset:08x}.")
+            raise ValueError(tr("Unrecognized EFA menu format at 0x{0:08x}.", offset))
         if offset + size > ROM_CAPACITY:
-            raise ValueError(f"Tamanho inválido na entrada EFA em 0x{offset:08x}.")
-        title = gba_title(header)
-        save_size = header[0xba] * 0x1000
-        if header[0xb2] == 0x96 and (offset or title not in ("EFABoot", "EFANdsBoot")):
-            code = header[0xac:0xb0].decode("ascii", errors="replace").strip("\x00 ")
-            yield RomEntry(offset, size, title, code, save_offset, save_size)
+            raise ValueError(tr("Invalid EFA entry size at 0x{0:08x}.", offset))
+        yield offset, size, header
         offset += size
-        save_offset += save_size
         if flag == 0xcf:
             return
         if offset == ROM_CAPACITY:
             break
         block = cart.read_block(offset)
-    raise ValueError("A lista de ROMs não termina dentro da flash.")
+    raise ValueError(tr("The ROM list does not end within the flash."))
+
+
+def menu_entries(cart, first_block):
+    save_offset = 0
+    for offset, size, header in menu_records(cart, first_block):
+        title = gba_title(header)
+        save_size = header[0xba] * 0x1000
+        if header[0xb2] == 0x96 and (offset or title not in ("EFABoot", "EFANdsBoot")):
+            code = header[0xac:0xb0].decode("ascii", errors="replace").strip("\x00 ")
+            yield RomEntry(offset, size, title, code, save_offset, save_size)
+        save_offset += save_size
 
 
 def roms(cart, first_block):
@@ -534,7 +681,7 @@ def show_roms(entries):
         found = True
         print(f"0x{offset:08x}  {size:9d} bytes  {title}")
     if not found:
-        print("O menu EFA está vazio.")
+        print(tr("The EFA menu is empty."))
 
 
 def export_roms(cart, entries, directory):
@@ -544,10 +691,10 @@ def export_roms(cart, entries, directory):
         name = re.sub(r"[^a-zA-Z0-9._ -]", "_", title).strip(" .") or "GBA"
         target = directory / f"{offset:08x}-{name}.gba"
         if target.exists():
-            raise ValueError(f"Já existe {target}.")
+            raise ValueError(tr("{0} already exists.", target))
         names.append((offset, size, target))
     for offset, size, target in names:
-        print(f"Copiando {target.name}", flush=True)
+        print(tr("Copying {0}", target.name), flush=True)
         with tempfile.NamedTemporaryFile(dir=directory) as output:
             for address in range(offset, offset + size, ROM_BLOCK):
                 output.write(cart.read_block(address))
@@ -568,25 +715,24 @@ def drop_sudo_for_export():
 
 def dump_flash(cart, target, length):
     if length % ROM_BLOCK or not 0 < length <= ROM_CAPACITY:
-        raise ValueError("O tamanho do dump deve ser múltiplo de 32 KiB e até 64 MiB.")
+        raise ValueError(tr("The dump size must be a multiple of 32 KiB and no larger than 64 MiB."))
     if target.exists():
-        raise ValueError(f"Já existe {target}.")
+        raise ValueError(tr("{0} already exists.", target))
     with tempfile.NamedTemporaryFile(dir=target.parent) as output:
         for offset in range(0, length, ROM_BLOCK):
             output.write(cart.read_block(offset))
             end = offset + ROM_BLOCK
             if end % (4 * 1024 * 1024) == 0 or end == length:
-                print(f"{end / 1024**2:g} de {length / 1024**2:g} MiB lidos", flush=True)
+                print(tr("Read {0:g} of {1:g} MiB", end / 1024 ** 2, length / 1024 ** 2), flush=True)
         output.flush()
         os.link(output.name, target)
 
 
 def read_cart(args):
-    with open_device(args.port, SIMPLE_ID) as (fd, _):
-        cart = SimpleCart(fd)
+    with open_device(args.port, SIMPLE_ID) as (fd, _), SimpleCart(fd).activity() as cart:
         if args.command == "header":
             for offset in args.offset or [0]:
-                print(f"Cabeçalho em 0x{offset:08x}")
+                print(tr("Header at 0x{0:08x}", offset))
                 show_header(cart.read_block(offset)[:192])
         elif args.command == "dump":
             drop_sudo_for_export()
@@ -606,20 +752,19 @@ def boot_simple(archive, port):
     if not port:
         attached = list(devices())
         if len(attached) != 1:
-            raise ValueError("Conecte um EFA-Linker em modo de inicialização ou indique --port.")
+            raise ValueError(tr("Connect an EFA-Linker in boot mode or specify --port."))
         port = attached[0][0]
     raw = archive.read_bytes()
     chunks = firmware_chunks(raw, fix_bulk_in=True)
-    print(f"Carregando o firmware do EFA Simple na porta {port}.", flush=True)
+    print(tr("Loading the EFA Simple firmware on port {0}.", port), flush=True)
     boot(port, chunks, SIMPLE_ID)
     return port
 
 
 def verify_simple(archive, port):
     port = boot_simple(archive, port)
-    print("Lendo o cabeçalho GBA.", flush=True)
-    with open_device(port, SIMPLE_ID) as (fd, _):
-        cart = SimpleCart(fd)
+    print(tr("Reading the GBA header."), flush=True)
+    with open_device(port, SIMPLE_ID) as (fd, _), SimpleCart(fd).activity() as cart:
         first = cart.read_block(0)
         show_header(first[:192])
         show_roms(roms(cart, first))
@@ -627,31 +772,30 @@ def verify_simple(archive, port):
 
 def backup_sram(archive, port, output):
     if output.exists():
-        raise ValueError(f"Já existe {output}.")
+        raise ValueError(tr("{0} already exists.", output))
     port = boot_simple(archive, port)
-    with open_device(port, SIMPLE_ID) as (fd, _):
-        cart = SimpleCart(fd)
-        print("Lendo 512 KiB de SRAM duas vezes.", flush=True)
+    with open_device(port, SIMPLE_ID) as (fd, _), SimpleCart(fd).activity() as cart:
+        print(tr("Reading the 512 KiB of SRAM twice."), flush=True)
         data = cart.read_sram()
         if data != cart.read_sram():
-            raise ValueError("As duas leituras da SRAM retornaram dados diferentes.")
+            raise ValueError(tr("The two SRAM reads returned different data."))
         drop_sudo_for_export()
         with tempfile.NamedTemporaryFile(dir=output.parent) as result:
             result.write(data)
             result.flush()
             os.link(result.name, output)
-    print(f"Backup em {output}  SHA-256 {hashlib.sha256(data).hexdigest()}")
+    print(tr("Backup at {0}  SHA-256 {1}", output, hashlib.sha256(data).hexdigest()))
     varied = 0
     for offset in range(0, len(data), 0x1000):
         block = data[offset:offset + 0x1000]
         if block != block[:1] * len(block):
             varied += 1
-    print(f"Blocos de 4 KiB com dados variados: {varied} de {len(data) // 0x1000}.")
+    print(tr("4 KiB blocks with mixed data: {0} of {1}.", varied, len(data) // 4096))
 
 
 def test_rom(logo):
     if len(logo) != 156:
-        raise ValueError("Logo de inicialização GBA incompleto.")
+        raise ValueError(tr("Incomplete GBA boot logo."))
     rom = bytearray(ROM_BLOCK)
     rom[0:4] = bytes.fromhex("2e 00 00 ea")  # Branch from reset to 0xc0.
     rom[4:0xa0] = logo
@@ -673,82 +817,86 @@ def write_test_rom(port, sram_path, game_path):
     saves = sram_path.read_bytes()
     game = game_path.read_bytes()
     if len(saves) != SRAM_CAPACITY or len(game) != 0x1000000:
-        raise ValueError("São necessários os backups de 512 KiB de SRAM e 16 MiB do jogo.")
-    with open_device(port, SIMPLE_ID) as (fd, _):
-        cart = SimpleCart(fd)
+        raise ValueError(tr("The 512 KiB SRAM backup and 16 MiB game backup are required."))
+    with open_device(port, SIMPLE_ID) as (fd, _), SimpleCart(fd).activity() as cart:
         current = cart.read_sram()
         if current != saves:
             changed = sum(a != b for a, b in zip(current, saves))
-            raise ValueError(f"A SRAM atual difere do backup em {changed} bytes.")
+            raise ValueError(tr("Current SRAM differs from the backup by {0} bytes.", changed))
         loader = cart.read_block(0)
         entries = list(roms(cart, loader))
         if entries != [(0x28000, len(game), "MEGAMANZERO4")] or gba_title(loader) != "EFABoot":
-            raise ValueError("O menu atual difere do cartucho preparado para o teste.")
+            raise ValueError(tr("The current menu differs from the cartridge prepared for the test."))
         offset = 0x28000
         end = offset + len(game)
         for address in (offset, end - ROM_BLOCK):
             start = address - offset
             if cart.read_block(address) != game[start:start + ROM_BLOCK]:
-                raise ValueError("A ROM atual difere do backup.")
+                raise ValueError(tr("The current ROM differs from the backup."))
         if game[0xbe] != 0xce:
-            raise ValueError("O fim do menu exigiria alterar o cabeçalho de uma ROM existente.")
+            raise ValueError(tr("Extending the menu would require changing an existing ROM header."))
         image = test_rom(loader[4:0xa0])
-        print(f"Programando um bloco vazio em 0x{end:08x}.", flush=True)
+        print(tr("Programming an empty block at 0x{0:08x}.", end), flush=True)
         cart.program_test_block(end, image)
         if cart.read_block(0) != loader or cart.read_block(offset) != game[:ROM_BLOCK]:
-            raise ValueError("O menu ou o cabeçalho do jogo original mudou.")
+            raise ValueError(tr("The menu or original game header changed."))
         if cart.read_sram() != saves:
-            raise ValueError("A SRAM difere do backup após a gravação.")
+            raise ValueError(tr("SRAM differs from the backup after programming."))
         show_roms(roms(cart, loader))
-        print("O bloco de teste foi relido byte a byte. A SRAM coincide com o backup.")
+        print(tr("The test block passed byte-for-byte readback. SRAM matches the backup."))
 
 
 def main():
+    language = argparse.ArgumentParser(add_help=False)
+    language.add_argument("--language", choices=LANGUAGES, default="en")
+    options, _ = language.parse_known_args()
+    set_language(options.language)
     if sys.platform != "linux":
-        sys.exit("A CLI de diagnóstico usa usbfs. Abra efa_manager.py para usar libusb.")
-    parser = argparse.ArgumentParser(description=__doc__)
+        sys.exit(tr("The diagnostic CLI uses usbfs. Run efa_manager.py to use libusb."))
+    parser = argparse.ArgumentParser(description=tr(__doc__))
+    parser.add_argument("--language", choices=LANGUAGES, default="en", help=tr("language for diagnostic output"))
     commands = parser.add_subparsers(dest="command", required=True)
-    probe = commands.add_parser("probe", help="mostrar descritores USB via sysfs")
-    probe.add_argument("--port", help="porta USB física conforme sysfs, por exemplo 1-3")
-    inspect = commands.add_parser("inspect", help="validar uma imagem FX1 local")
+    probe = commands.add_parser("probe", help=tr("show USB descriptors through sysfs"))
+    probe.add_argument("--port", help=tr("physical USB port from sysfs, such as 1-3"))
+    inspect = commands.add_parser("inspect", help=tr("validate a local FX1 image"))
     inspect.add_argument("firmware", type=Path)
-    start = commands.add_parser("boot", help="carregar firmware compatível na RAM do FX1")
+    start = commands.add_parser("boot", help=tr("load compatible firmware into FX1 RAM"))
     start.add_argument("firmware", type=Path)
-    start.add_argument("--port", required=True, help="porta USB física conforme sysfs")
+    start.add_argument("--port", required=True, help=tr("physical USB port from sysfs"))
     start.add_argument("--fix-bulk-in", action="store_true",
-                       help="aplicar o ajuste de pacotes vazios no firmware em RAM")
-    header = commands.add_parser("header", help="ler o primeiro cabeçalho GBA da flash")
-    header.add_argument("--port", required=True, help="porta USB física conforme sysfs")
+                       help=tr("apply the empty-packet fix to the firmware in RAM"))
+    header = commands.add_parser("header", help=tr("read the first GBA header from flash"))
+    header.add_argument("--port", required=True, help=tr("physical USB port from sysfs"))
     header.add_argument("--offset", action="append", type=lambda value: int(value, 0),
-                        help="endereço alinhado a 32 KiB, pode ser informado várias vezes")
-    listing = commands.add_parser("list", help="listar ROMs no menu EFA")
-    listing.add_argument("--port", required=True, help="porta USB física conforme sysfs")
-    export = commands.add_parser("export", help="copiar ROMs do menu EFA para uma pasta")
-    export.add_argument("--port", required=True, help="porta USB física conforme sysfs")
+                        help=tr("32 KiB-aligned address. May be specified multiple times."))
+    listing = commands.add_parser("list", help=tr("list ROMs in the EFA menu"))
+    listing.add_argument("--port", required=True, help=tr("physical USB port from sysfs"))
+    export = commands.add_parser("export", help=tr("copy ROMs from the EFA menu to a folder"))
+    export.add_argument("--port", required=True, help=tr("physical USB port from sysfs"))
     export.add_argument("directory", type=Path)
-    dump = commands.add_parser("dump", help="copiar a flash inteira para um arquivo local")
-    dump.add_argument("--port", required=True, help="porta USB física conforme sysfs")
+    dump = commands.add_parser("dump", help=tr("copy the entire flash to a local file"))
+    dump.add_argument("--port", required=True, help=tr("physical USB port from sysfs"))
     dump.add_argument("--size", type=lambda value: int(value, 0), default=ROM_CAPACITY,
-                      help="número de bytes a ler, por padrão 64 MiB")
+                      help=tr("number of bytes to read, default 64 MiB"))
     dump.add_argument("output", type=Path)
-    verify = commands.add_parser("verify", help="inicializar o EFA Simple e ler o cabeçalho")
+    verify = commands.add_parser("verify", help=tr("initialize the EFA Simple and read its header"))
     verify.add_argument("archive", type=Path)
-    verify.add_argument("--port", help="porta USB física conforme sysfs")
-    saves = commands.add_parser("sram", help="fazer backup da SRAM de saves do Simple 512")
+    verify.add_argument("--port", help=tr("physical USB port from sysfs"))
+    saves = commands.add_parser("sram", help=tr("back up the Simple 512 save SRAM"))
     saves.add_argument("archive", type=Path)
     saves.add_argument("output", type=Path)
-    saves.add_argument("--port", help="porta USB física conforme sysfs")
-    program = commands.add_parser("test-write", help="programar uma ROM de teste no bloco vazio")
-    program.add_argument("--port", required=True, help="porta USB física conforme sysfs")
-    program.add_argument("--sram", required=True, type=Path, help="backup da SRAM")
-    program.add_argument("--game", required=True, type=Path, help="backup da ROM existente")
+    saves.add_argument("--port", help=tr("physical USB port from sysfs"))
+    program = commands.add_parser("test-write", help=tr("program a test ROM into the empty block"))
+    program.add_argument("--port", required=True, help=tr("physical USB port from sysfs"))
+    program.add_argument("--sram", required=True, type=Path, help=tr("SRAM backup"))
+    program.add_argument("--game", required=True, type=Path, help=tr("existing ROM backup"))
     args = parser.parse_args()
 
     try:
         if args.command == "probe":
             attached = list(devices(args.port))
             if not attached:
-                raise ValueError("Nenhum dispositivo compatível encontrado.")
+                raise ValueError(tr("No compatible device found."))
             for device in attached:
                 describe(device)
         elif args.command in ("header", "list", "export", "dump"):
@@ -763,10 +911,10 @@ def main():
             raw = args.firmware.read_bytes()
             chunks = firmware_chunks(raw, getattr(args, "fix_bulk_in", False))
             print(f"SHA-256 {hashlib.sha256(raw).hexdigest()}")
-            print(f"Imagem FX1 válida para RAM: {sum(len(data) for _, data in chunks)} bytes.")
+            print(tr("Valid FX1 RAM image: {0} bytes.", sum((len(data) for _, data in chunks))))
             if args.command == "boot":
                 if args.fix_bulk_in:
-                    print("Ajuste de EP1 IN aplicado à imagem em RAM.")
+                    print(tr("The EP1 IN fix was applied to the RAM image."))
                 expected = SIMPLE_ID if raw.startswith(b"PK\x03\x04") else None
                 boot(args.port, chunks, expected)
     except (OSError, ValueError, BadZipFile, KeyError) as exc:
