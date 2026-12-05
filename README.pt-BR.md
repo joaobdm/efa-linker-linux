@@ -1,6 +1,7 @@
 # EFA Linker Manager
 
-[![United States flag](assets/flags/us.png) English](README.md) · ![Bandeira do Brasil](assets/flags/br.png) **Português**
+[![en](https://img.shields.io/badge/lang-en-red.svg)](README.md)
+[![pt-BR](https://img.shields.io/badge/lang-pt--BR-green.svg)](README.pt-BR.md)
 
 Gerenciador de ROMs e saves do EFA-Linker Simple 512 para Linux e Windows.
 A interface Qt usa o mesmo leitor para o cartucho USB e para imagens

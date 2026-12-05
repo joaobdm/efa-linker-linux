@@ -1,6 +1,7 @@
 # EFA Linker Manager
 
-![United States flag](assets/flags/us.png) **English** · [![Bandeira do Brasil](assets/flags/br.png) Português](README.pt-BR.md)
+[![en](https://img.shields.io/badge/lang-en-red.svg)](README.md)
+[![pt-BR](https://img.shields.io/badge/lang-pt--BR-green.svg)](README.pt-BR.md)
 
 Manage games and saves on the EFA-Linker Simple 512 from Linux or Windows.
 The Qt app can also open local flash images and SRAM backups.
