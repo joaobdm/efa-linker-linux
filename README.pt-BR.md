@@ -17,6 +17,8 @@ Gerencie jogos e saves de Game Boy Advance no **EFA-Linker Simple 512** via USB.
 
 O modelo compatível é o **EFA-Linker Simple 512**, com **512 Mbit (64 MiB) de flash** para jogos e **512 KiB de SRAM** para saves. A configuração e as transferências via USB foram testadas no Fedora, e o menu foi testado em um GBA físico. O pacote do Windows e seu auxiliar de instalação passaram pelos testes de execução em Wine. A instalação do WinUSB e as transferências no Windows ainda precisam ser verificadas com um cartucho físico.
 
+<img src="docs/images/efa-linker-simple-512.jpg" width="360" alt="Cartucho roxo translúcido EFA-Linker Simple com etiqueta de 512 Mb para GBA e GBA SP">
+
 A [página de releases](https://github.com/joaobdm/efa-linker-manager/releases/latest) oferece um AppImage para Linux x86-64, um executável portátil para Windows x86-64, a regra de acesso USB do Linux e o arquivo `SHA256SUMS` para conferir os downloads. Os dois pacotes incluem o firmware e o menu do projeto.
 
 ### AppImage no Linux
@@ -43,6 +45,8 @@ Na v0.1.0 e ao executar diretamente do código-fonte, use o Zadig para instalar 
 Retire o cartucho do GBA, conecte-o ao computador e clique em **Conectar**. Se houver mais de um cartucho compatível, escolha pela porta USB. O aplicativo carrega o firmware incluído na RAM do chip Cypress quando necessário e lê a lista de jogos. O LED fica **verde** em repouso e **vermelho** durante a leitura ou gravação de jogos, saves ou do menu.
 
 ## Interface do aplicativo
+
+![EFA Linker Manager com a lista de jogos do cartucho, os controles de save do jogo selecionado e a barra de armazenamento](docs/images/efa-linker-manager.png)
 
 ### Barra superior e status
 
