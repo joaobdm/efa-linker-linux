@@ -4,7 +4,7 @@
 
 Manage Game Boy Advance games and saves on the **EFA-Linker Simple 512** over USB. The desktop app runs on Linux and Windows and includes the USB firmware and the GBA game menu. You can also open a flash backup and extract games and saves without connecting a cartridge.
 
-[Download the latest release](https://github.com/joaobdm/efa-linker-linux/releases/latest)
+[Download the latest release](https://github.com/joaobdm/efa-linker-manager/releases/latest)
 
 - [Requirements and installation](#requirements-and-installation)
 - [Desktop interface](#desktop-interface)
@@ -17,7 +17,7 @@ Manage Game Boy Advance games and saves on the **EFA-Linker Simple 512** over US
 
 The supported cartridge is the **EFA-Linker Simple 512**, with **512 Mbit (64 MiB) of flash** for games and **512 KiB of SRAM** for saves. USB setup and transfers were tested on Fedora, and the included menu was tested on a physical GBA. The Windows package and its bundled helper passed smoke tests in Wine. WinUSB installation and transfers on Windows still need testing with a physical cartridge.
 
-The [release assets](https://github.com/joaobdm/efa-linker-linux/releases/latest) include an x86-64 Linux AppImage, an x86-64 Windows portable executable, the Linux USB access rule, and a `SHA256SUMS` file for verifying downloads. Both packages include the project firmware and menu.
+The [release assets](https://github.com/joaobdm/efa-linker-manager/releases/latest) include an x86-64 Linux AppImage, an x86-64 Windows portable executable, the Linux USB access rule, and a `SHA256SUMS` file for verifying downloads. Both packages include the project firmware and menu.
 
 ### Linux AppImage
 
