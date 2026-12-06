@@ -3,6 +3,7 @@
 import argparse
 from hashlib import sha256
 import importlib.metadata
+import json
 import os
 from pathlib import Path
 import platform
@@ -22,6 +23,15 @@ APPIMAGE = (
 LIBUSB = (
     "https://github.com/libusb/libusb/releases/download/v1.0.30/libusb-1.0.30.7z",
     "7fb1dfec805b97983763d7d0ae244320da12add1003d4249c96cc4d586398c79",
+)
+LIBWDI_REVISION = "9b23b82a2dd1cbffc16d46c212f92c6bf8c0c602"  # v1.5.1
+LIBWDI = (
+    f"https://codeload.github.com/pbatard/libwdi/tar.gz/{LIBWDI_REVISION}",
+    "a65be68e20f0db155c98fa57f7748088165b2a8d0c19c2968e01c9ea5b2dfe4e",
+)
+WDK_REDIST = (
+    "https://go.microsoft.com/fwlink/p/?LinkID=253170",
+    "29314207814ce9d5d73695f7e9239539cf37c79e750b9d5ea5a5ef5487a583d6",
 )
 
 
@@ -52,6 +62,39 @@ def prepare_libusb(work, override):
     raise ValueError("Install libusb 1.0 or specify --libusb.")
 
 
+def prepare_winusb(work, notices):
+    archive = work / "libwdi.tar.gz"
+    download(LIBWDI[0], archive, LIBWDI[1])
+    source = work / f"libwdi-{LIBWDI_REVISION}"
+    shutil.unpack_archive(archive, work)
+    wdk = work / "wdk"
+    files = list(wdk.glob("**/redist/wdf/x64/winusbcoinstaller2.dll"))
+    if not files:
+        msi = work / "wdk-redist.msi"
+        download(WDK_REDIST[0], msi, WDK_REDIST[1])
+        subprocess.run(["msiexec", "/a", str(msi), "/qn", f"TARGETDIR={wdk}"], check=True)
+        files = list(wdk.glob("**/redist/wdf/x64/winusbcoinstaller2.dll"))
+    if len(files) != 1:
+        raise RuntimeError("Could not locate the extracted WinUSB redistributables.")
+    kits = files[0].parents[3]
+
+    # The upstream VS example already builds libwdi and its embedded installers.
+    # Only the WinUSB redistributables are needed by this application.
+    config = source / "msvc" / "config.h"
+    contents = config.read_text(encoding="utf-8")
+    contents = re.sub(r'(?m)^#define WDK_DIR .*$', f"#define WDK_DIR {json.dumps(kits.as_posix())}", contents)
+    contents = re.sub(r"(?m)^#ifndef LIBUSB[0K]_DIR\n#define [^\n]+\n#endif\n", "", contents)
+    config.write_text(contents, encoding="utf-8")
+    shutil.copy2(ROOT / "packaging" / "efa_winusb.c", source / "examples" / "wdi-simple.c")
+    subprocess.run(["msbuild", "libwdi.sln", r"/t:examples\wdi-simple", "/m", "/p:Configuration=Release",
+                    "/p:Platform=x64"], cwd=source, check=True)
+    helper = work / "efa-winusb.exe"
+    shutil.copy2(source / "x64" / "Release" / "examples" / "wdi-simple.exe", helper)
+    subprocess.run([str(helper), "--self-test"], check=True, timeout=30)
+    shutil.copy2(source / "COPYING", notices / "libwdi.txt")
+    return helper
+
+
 def prepare_notices(work):
     notices = work / "licenses"
     notices.mkdir(exist_ok=True)
@@ -80,7 +123,7 @@ def prepare_notices(work):
     return notices
 
 
-def freeze(work, libusb, notices, windows):
+def freeze(work, libusb, notices, windows, winusb=None):
     python = sys.executable
     command = [
         python, "-m", "PyInstaller", "--clean", "--noconfirm", "--name", "efa-linker",
@@ -89,6 +132,7 @@ def freeze(work, libusb, notices, windows):
     ]
     if windows:
         command += ["--onefile", "--windowed", "--icon", str(ROOT / "assets" / "efa-linker.ico")]
+        command += ["--add-data", f"{winusb}:."]
     else:
         command += ["--onedir"]
     for path, target in (
@@ -161,7 +205,8 @@ def main():
     DESTINATION.mkdir(parents=True, exist_ok=True)
     libusb = prepare_libusb(work, args.libusb)
     notices = prepare_notices(work)
-    freeze(work, libusb, notices, windows)
+    winusb = prepare_winusb(work, notices) if windows else None
+    freeze(work, libusb, notices, windows, winusb)
 
     name = f"EFA-Linker-Manager-{args.version}-{target}-x86_64"
     artifact = DESTINATION / (f"{name}.exe" if windows else f"{name}.AppImage")

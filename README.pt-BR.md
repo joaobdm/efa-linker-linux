@@ -15,30 +15,28 @@ Gerencie jogos e saves de Game Boy Advance no **EFA-Linker Simple 512** via USB.
 
 ## Requisitos e instalação
 
-O modelo compatível é o **EFA-Linker Simple 512**, com **512 Mbit (64 MiB) de flash** para jogos e **512 KiB de SRAM** para saves. As transferências via USB foram testadas no Fedora e o menu foi testado em um GBA físico. O pacote do Windows passou pelo teste de abertura da interface. As transferências via USB no Windows ainda precisam ser testadas com um cartucho físico.
+O modelo compatível é o **EFA-Linker Simple 512**, com **512 Mbit (64 MiB) de flash** para jogos e **512 KiB de SRAM** para saves. A configuração e as transferências via USB foram testadas no Fedora, e o menu foi testado em um GBA físico. O pacote do Windows e seu auxiliar de instalação passaram pelos testes de execução em Wine. A instalação do WinUSB e as transferências no Windows ainda precisam ser verificadas com um cartucho físico.
 
 A [página de releases](https://github.com/joaobdm/efa-linker-linux/releases/latest) oferece um AppImage para Linux x86-64, um executável portátil para Windows x86-64, a regra de acesso USB do Linux e o arquivo `SHA256SUMS` para conferir os downloads. Os dois pacotes incluem o firmware e o menu do projeto.
 
 ### AppImage no Linux
 
-1. Baixe o `.AppImage` e o arquivo `70-efa-linker.rules` da release.
-2. Na pasta onde baixou os arquivos, rode os comandos a seguir. No Fedora, se necessário, instale a libusb com `sudo dnf install libusb1`. Em outras distribuições, procure a libusb 1.0 no gerenciador de pacotes.
+1. Baixe o `.AppImage`, torne-o executável com `chmod +x EFA-Linker-Manager-*-linux-x86_64.AppImage` e abra-o na sessão gráfica. Se o FUSE estiver indisponível, execute-o com `--appimage-extract-and-run`.
+2. Conecte o cartucho e clique em **Conectar**. Se o aplicativo oferecer **Configurar USB**, autorize a alteração no diálogo do sistema. O aplicativo instala a regra udev, aplica a regra aos dispositivos compatíveis e tenta conectar novamente.
 
-   ```sh
-   chmod +x EFA-Linker-Manager-*-linux-x86_64.AppImage
-   sudo install -m 0644 70-efa-linker.rules /etc/udev/rules.d/70-efa-linker.rules
-   sudo udevadm control --reload-rules
-   ```
+Caso o ambiente gráfico não tenha um agente de autenticação do Polkit, ou se estiver usando a v0.1.0, baixe o arquivo `70-efa-linker.rules` e rode os comandos abaixo no terminal. Em seguida, reconecte o cartucho.
 
-3. Reconecte o cartucho para aplicar a regra e abra o AppImage na sua sessão gráfica. Se o FUSE estiver indisponível, execute o AppImage com `--appimage-extract-and-run`.
-
-Ao atualizar de uma versão que usava o firmware antigo, instale a regra udev atual.
+```sh
+sudo install -m 0644 70-efa-linker.rules /etc/udev/rules.d/70-efa-linker.rules
+sudo udevadm control --reload-rules
+```
 
 ### Executável portátil no Windows
 
 1. Baixe o `.exe`, coloque-o em uma pasta em que você possa gravar arquivos e abra-o diretamente. O aplicativo guarda o idioma e os backups automáticos na pasta `EFA Linker Manager Data`, ao lado do executável.
-2. Conecte o cartucho e use o Zadig para instalar o **WinUSB** para o ID USB `04b4:6473`. Confira o VID/PID exibido antes de instalar. [Zadig](https://zadig.akeo.ie/) · [libusb no Windows](https://github.com/libusb/libusb/wiki/Windows)
-3. Clique em **Conectar** no aplicativo para carregar o firmware USB. O cartucho reaparece com o ID `0548:1007`. Instale o **WinUSB** também para esse ID e clique novamente em **Conectar** para abrir o cartucho inicializado.
+2. Conecte o cartucho e clique em **Conectar**. Se o aplicativo oferecer **Configurar USB**, autorize a alteração no diálogo do Windows. O auxiliar incluído configura o WinUSB para a inicialização (`04b4:6473`) e para o firmware em execução (`0548:1007`). O aplicativo tenta conectar novamente ao concluir.
+
+Na v0.1.0 e ao executar diretamente do código-fonte, use o Zadig para instalar o **WinUSB** em `04b4:6473`. Clique em **Conectar** para carregar o firmware, mantenha o cabo conectado e instale o WinUSB para o novo ID `0548:1007`. Depois, clique novamente em **Conectar**. [Zadig](https://zadig.akeo.ie/) · [libusb no Windows](https://github.com/libusb/libusb/wiki/Windows)
 
 ### Primeira conexão
 
@@ -54,6 +52,7 @@ Retire o cartucho do GBA, conecte-o ao computador e clique em **Conectar**. Se h
 | **Cartucho conectado** / **Modo de leitura** | Indica se você está gerenciando um cartucho físico ou consultando uma imagem local ou a demonstração. |
 | **🇺🇸 English / 🇧🇷 Português** | Troca o idioma do aplicativo. O padrão é inglês, e a escolha fica salva. |
 | Status e barra de progresso | Mostram a operação atual ou o resultado da última operação. Durante uma tarefa, os controles de transferência ficam desabilitados. Aguarde o resultado antes de retirar o cabo. |
+| Barra de armazenamento | No canto inferior direito, mostra o espaço usado, a capacidade total da flash e a porcentagem de uso do cartucho conectado. O cálculo inclui o espaço reservado para o menu do GBA. |
 
 ### Aba Jogos
 
@@ -63,7 +62,10 @@ O lado esquerdo mostra os jogos na ordem em que estão no cartucho. Ao seleciona
 | --- | --- |
 | **Enviar jogo…** | Envia um arquivo `.gba` ou um ZIP com um único `.gba`. O jogo entra no fim da lista. Também é possível arrastar o arquivo para a aba **Jogos**. |
 | **Baixar jogo…** | Copia o jogo selecionado para o computador como arquivo `.gba`. Também funciona com uma imagem local da flash. |
+| **Renomear jogo…** | Muda o nome exibido no aplicativo e em menus compatíveis do GBA. O jogo e o save continuam no mesmo lugar. Os próximos downloads do jogo e do save sugerem o novo nome. |
 | **Remover jogo…** | Remove o jogo selecionado e seu save após confirmação. O aplicativo salva uma cópia dos dados afetados e mantém os outros jogos e saves em ordem. Novos envios podem aproveitar o espaço liberado. |
+
+O nome do jogo pode ter até 31 caracteres com letras, números, espaços, hífens e pontos. O aplicativo retira os acentos e usa maiúsculas para o menu do GBA.
 
 ### Painel Save do jogo
 
@@ -85,6 +87,7 @@ O painel acompanha o jogo selecionado. Se ele não tem espaço reservado para sa
 | **Backup de todos os saves…** | Salva os 512 KiB de SRAM em um único arquivo `.bin`. O aplicativo compara duas leituras e informa o hash SHA-256 do arquivo no registro. |
 | **Abrir pasta de backups** | Abre a pasta que guarda as cópias automáticas feitas antes de gravações, recuperações e resets. |
 | **Reconectar cartucho** | Procura o cartucho novamente e recarrega a lista. Use depois de reconectar o cabo USB se o aplicativo ainda mostra um cartucho conectado. |
+| **Configurar USB…** | Abre manualmente o assistente de configuração USB quando disponível. O assistente pede autorização de administrador e tenta conectar de novo. |
 | **Instalar menu no GBA…** | Instala ou atualiza o menu do projeto que aparece no console. O aplicativo verifica o formato dos dados do cartucho e mantém os jogos e saves atuais. |
 | **Corrigir nomes no GBA** | Preenche nomes em branco em menus compatíveis usando os títulos dos cabeçalhos das ROMs. Os nomes existentes são preservados. |
 | **Restaurar menu do GBA de um backup…** | Usa um menu de backup compatível e reconstrói a lista com os jogos que estão hoje no cartucho. |
@@ -176,11 +179,11 @@ Rode `python3 efa.py --help` para listar os comandos. Passe `--language pt-BR` a
 
 Para recompilar o firmware e o menu, rode `make -B -C firmware` com SDCC, Clang, LLD e llvm-objcopy instalados. No Fedora, passe `SDCC=sdcc-sdcc`. O repositório já inclui os arquivos compilados para executar o aplicativo.
 
-Rode `python -m unittest discover -s tests` para executar os testes automatizados, incluindo transferências e recuperação com um cartucho em memória. Para gerar os pacotes no Ubuntu 22.04 ou no Windows x64, instale as dependências de sistema do workflow e rode os comandos abaixo com Python 3.12. A compilação no Windows usa 7-Zip. [Workflow de empacotamento](.github/workflows/package.yml)
+Rode `python -m unittest discover -s tests` para executar os testes automatizados, incluindo transferências e recuperação com um cartucho em memória. Para gerar os pacotes no Ubuntu 22.04 ou no Windows x64, instale as dependências de sistema do workflow e rode os comandos abaixo com Python 3.12. A compilação no Windows usa 7-Zip e MSBuild com as ferramentas de C++ do Visual Studio 2022. [Workflow de empacotamento](.github/workflows/package.yml)
 
 ```sh
 python -m pip install -r packaging/requirements.txt
-python packaging/build.py v0.1.0
+python packaging/build.py v0.1.1
 ```
 
 Os arquivos versionados são criados em `dist/release/`. O Git ignora pacotes legados locais, ROMs, saves e dumps.

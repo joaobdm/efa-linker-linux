@@ -9,8 +9,9 @@ from efa import (
     BANK_SIZE, ERASED_BLOCK, FLASH_ERASE_GROUP, FLASH_PARAMETER_BLOCK, ROM_BLOCK, SRAM_CAPACITY, SimpleCart,
 )
 from efa_library import (
-    MENU_NAMES_OFFSET, MENU_NAME_SIZE, OccupiedFlash, bundled_menu_matches, import_rom, list_roms, prepare_rom,
-    remove_rom, remove_save, repair_menu_names, restore_save,
+    MENU_NAMES_OFFSET, MENU_NAME_SIZE, InvalidTransfer, OccupiedFlash, bundled_menu_matches, dump_save,
+    file_name, import_rom, list_roms, prepare_rom, remove_rom, remove_save, rename_rom, repair_menu_names,
+    restore_save,
 )
 
 
@@ -165,6 +166,51 @@ class TransferTests(unittest.TestCase):
             entries, _ = remove_rom(cart, entries[0], backups, ignore_progress)
             self.assertEqual([entry.code for entry in entries], ["NEW1"])
             self.assertEqual(cart.read_block(0)[start:end], b"NEW GAME".ljust(2 * MENU_NAME_SIZE, b"\x00"))
+
+    def test_rename_updates_only_the_selected_menu_name_and_keeps_its_save(self):
+        cart = MemoryCartridge()
+        cart.loader[0x584:0x594] = bytes.fromhex("174a184980231b01101c1a1c03f01afd")
+        cart.loader[0x5e8:0x5ec] = b"\x00\x78\x00\x08"
+        cart.game[0xbe] = 0xce
+        game_offset = 9 * ROM_BLOCK
+        cart.flash[game_offset] = header(b"SECOND GAME", b"SEC2", 1, 1, 0xcf)
+        original_sram = cart.sram[:8192] + b"\x07" * 4096 + cart.sram[12288:]
+        cart.sram = original_sram
+        original_menu = cart.read_block(0)
+        original_game = cart.read_block(game_offset)
+        first, selected = list_roms(cart)
+
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            for invalid_name in ("   ", "X" * 32, "Game?"):
+                with self.subTest(name=invalid_name), self.assertRaises(InvalidTransfer):
+                    rename_rom(cart, selected, invalid_name, directory, ignore_progress)
+            self.assertEqual(cart.read_block(0), original_menu)
+            self.assertEqual(list(directory.iterdir()), [])
+
+            entries, backup = rename_rom(cart, selected, "  Missão Zero  ", directory, ignore_progress)
+            renamed = entries[1]
+            self.assertEqual(renamed, selected)
+            self.assertEqual(renamed.display_title, "MISSAO ZERO")
+            self.assertEqual(list_roms(cart)[1].display_title, renamed.display_title)
+            self.assertEqual(backup.read_bytes()[:ROM_BLOCK], original_menu)
+            start = MENU_NAMES_OFFSET + MENU_NAME_SIZE
+            end = start + MENU_NAME_SIZE
+            expected = original_menu[:start] + b"MISSAO ZERO".ljust(MENU_NAME_SIZE, b"\x00") + original_menu[end:]
+            self.assertEqual(cart.read_block(0), expected)
+            self.assertEqual(cart.read_block(game_offset), original_game)
+            self.assertEqual(cart.sram, original_sram)
+
+            save = directory / file_name(renamed, "sav")
+            self.assertEqual(save.name, "MISSAO ZERO.sav")
+            dump_save(cart, renamed, save, ignore_progress)
+            self.assertEqual(save.read_bytes(), b"\x07" * 4096)
+            self.assertIsNone(rename_rom(cart, renamed, "Missão Zero", directory, ignore_progress)[1])
+
+            (remaining,), _ = remove_rom(cart, first, directory, ignore_progress)
+            self.assertEqual(remaining.display_title, "MISSAO ZERO")
+            self.assertEqual(remaining.save_offset, 0)
+            self.assertEqual(cart.sram[:4096], save.read_bytes())
 
     def test_remove_middle_game_relocates_later_rom_and_save(self):
         cart = MemoryCartridge()

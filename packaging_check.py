@@ -1,12 +1,15 @@
 """Smoke test the assets and native dependencies of a release executable."""
 
 from hashlib import sha256
+import subprocess
+import sys
 
 from PySide6.QtWidgets import QApplication
 
 from efa import BUNDLED_FIRMWARE, firmware_chunks
 from efa_library import BUNDLED_MENU, Demo, list_roms
 from efa_usb import discover
+from efa_usb_setup import WINUSB_HELPER
 
 
 def check(window, result):
@@ -30,6 +33,9 @@ def check(window, result):
         assert window.game_list.count() == 3
         # Opening a libusb context exercises the shipped shared library without writing to USB.
         discover()
+        if sys.platform == "win32":
+            subprocess.run([WINUSB_HELPER, "--self-test"], check=True, timeout=30,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
         QApplication.processEvents()
     except Exception as error:
         result.write_text(f"{type(error).__name__}: {error}\n", encoding="utf-8")

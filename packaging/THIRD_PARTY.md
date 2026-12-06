@@ -11,6 +11,11 @@ their own licenses. The release includes the applicable license texts.
   [libusb 1.0.30 release](https://github.com/libusb/libusb/releases/tag/v1.0.30).
   The Ubuntu 22.04 build uses the distribution's
   [libusb 1.0 package](https://launchpad.net/ubuntu/jammy/+source/libusb-1.0).
+- Windows USB setup runs the separate GPLv3-or-later `efa-winusb.exe`
+  helper, built with [libwdi 1.5.1 source](https://github.com/pbatard/libwdi/tree/9b23b82a2dd1cbffc16d46c212f92c6bf8c0c602)
+  and [Microsoft WDK 8 redistributables](https://go.microsoft.com/fwlink/p/?LinkID=253170).
+  The [helper source](efa_winusb.c) and [build script](build.py) are
+  included in this repository.
 - CPython is [PSF licensed](https://docs.python.org/3/license.html).
   [Python sources](https://www.python.org/downloads/source/) are available
   from the Python Software Foundation. The Linux build may use the Ubuntu

@@ -12,17 +12,19 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+import unicodedata
 from zipfile import BadZipFile, ZipFile
 
 from efa import (
     ERASED_BLOCK, FLASH_ERASE_GROUP, FLASH_PARAMETER_BLOCK, ROM_BLOCK, ROM_CAPACITY, SRAM_CAPACITY,
-    gba_title, menu_entries, menu_records,
+    entries_from_records, gba_title, menu_records,
 )
 from efa_i18n import tr
 
 MAX_GBA_SIZE = 32 * 1024**2
 MENU_NAMES_OFFSET = 0x7800
 MENU_NAME_SIZE = 32
+MAX_GAME_NAME_LENGTH = MENU_NAME_SIZE - 1
 MENU_MAX_GAMES = 64
 BOOT_MENU_SIZE = 5 * ROM_BLOCK
 BUNDLED_MENU = Path(__file__).with_name("firmware") / "menu.rom"
@@ -111,15 +113,31 @@ class Demo:
 
 
 def list_roms(reader):
-    entries = list(menu_entries(reader, reader.read_block(0)))
+    loader = reader.read_block(0)
+    entries = entries_with_names(loader, list(menu_records(reader, loader)))
     capacity = getattr(reader, "capacity", ROM_CAPACITY)
     if any(entry.offset + entry.size > capacity for entry in entries):
         raise ValueError(tr("A ROM in the menu extends past the end of the image."))
     return entries
 
 
+def entries_with_names(loader, records):
+    entries = list(entries_from_records(records))
+    if not supports_menu_names(loader):
+        return entries
+
+    names = {}
+    for index, (offset, _, _) in enumerate(records[1:]):
+        name = menu_name_slot(loader, index).split(b"\x00", 1)[0].rstrip(b" \xff")
+        if name and 0x20 <= name[0] <= 0x7e:
+            names[offset] = name.decode("ascii", errors="replace").strip()
+    return [replace(entry, menu_name=names.get(entry.offset, "")) for entry in entries]
+
+
 def file_name(entry, extension):
-    title = re.sub(r"[^a-zA-Z0-9._ -]", "_", entry.title).strip(" .") or "GBA"
+    title = re.sub(r"[^a-zA-Z0-9._ -]", "_", entry.display_title).strip(" .") or "GBA"
+    if re.fullmatch(r"(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9])(?:\..*)?", title, re.IGNORECASE):
+        title = f"_{title}"
     return f"{title}.{extension}"
 
 
@@ -405,11 +423,15 @@ def encoded_menu_name(header):
     return title.ljust(MENU_NAME_SIZE, b"\x00")
 
 
+def menu_name_slot(loader, index):
+    start = MENU_NAMES_OFFSET + index * MENU_NAME_SIZE
+    return loader[start:start + MENU_NAME_SIZE]
+
+
 def boot_menu_names(loader, records):
     names = []
     for index, (_, _, header) in enumerate(records[1:]):
-        start = MENU_NAMES_OFFSET + index * MENU_NAME_SIZE
-        name = loader[start:start + MENU_NAME_SIZE]
+        name = menu_name_slot(loader, index)
         if not name.split(b"\x00", 1)[0].strip(b" \xff"):
             name = encoded_menu_name(header)
         names.append(name)
@@ -460,14 +482,42 @@ def repair_menu_names(source, backup_folder, report):
         records = list(menu_records(reader, loader))
         names = boot_menu_names(loader, records)
         updated = apply_menu_names(loader, names, len(names))
-        if updated == loader:
-            return None
-        sram = verified_sram(reader, report, end=35)
-        preserve_backup(backup_folder, "sram-before-menu-update.bin", sram)
-        backup = update_boot_menu(reader, loader, updated, backup_folder, report)
-        if reader.read_sram() != sram:
-            raise ValueError(tr("SRAM differs after updating game names. Backups at {0}.", backup_folder))
-        return backup
+        return save_menu_names(reader, loader, updated, backup_folder, report)
+
+
+def save_menu_names(reader, loader, updated, backup_folder, report):
+    if updated == loader:
+        return None
+    sram = verified_sram(reader, report, end=35)
+    preserve_backup(backup_folder, "sram-before-menu-update.bin", sram)
+    backup = update_boot_menu(reader, loader, updated, backup_folder, report)
+    if reader.read_sram() != sram:
+        raise ValueError(tr("SRAM differs after updating game names. Backups at {0}.", backup_folder))
+    return backup
+
+
+def rename_rom(source, entry, name, backup_folder, report):
+    normalized = unicodedata.normalize("NFD", name.strip())
+    title = "".join(char for char in normalized if not unicodedata.combining(char)).strip().upper()
+    if len(title) > MAX_GAME_NAME_LENGTH or not re.fullmatch(r"[A-Z0-9 .-]+", title):
+        raise InvalidTransfer(tr(
+            "Use up to {0} characters with letters, numbers, spaces, hyphens, or periods.",
+            MAX_GAME_NAME_LENGTH,
+        ))
+    with source.open() as reader:
+        report(tr("Reading the cartridge menu"), 0)
+        loader = reader.read_block(0)
+        if not supports_menu_names(loader):
+            raise InvalidTransfer(tr("Install the GBA menu in Advanced to rename games."))
+        records = list(menu_records(reader, loader))
+        if entry not in entries_with_names(loader, records):
+            raise InvalidTransfer(tr("The game list changed. Refresh it and try again."))
+        index = next(i for i, (offset, _, _) in enumerate(records[1:]) if offset == entry.offset)
+        start = MENU_NAMES_OFFSET + index * MENU_NAME_SIZE
+        name_bytes = title.encode("ascii").ljust(MENU_NAME_SIZE, b"\x00")
+        updated = loader[:start] + name_bytes + loader[start + MENU_NAME_SIZE:]
+        backup = save_menu_names(reader, loader, updated, backup_folder, report)
+        return entries_with_names(updated, records), backup
 
 
 def remove_rom(source, entry, backup_folder, report):

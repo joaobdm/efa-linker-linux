@@ -25,6 +25,14 @@ class UsbError(OSError):
         super().__init__(f"{operation}. {detail}")
 
 
+class UsbAccessError(UsbError):
+    """Opening the device or claiming its interface failed."""
+
+
+class FirmwareEnumerationError(ValueError):
+    """The USB device could not be found after loading the firmware."""
+
+
 @dataclass(frozen=True)
 class Device:
     bus: int
@@ -100,7 +108,7 @@ class Usb:
             function.argtypes = arguments
             setattr(self, name, function)
 
-    def check(self, result, operation):
+    def check(self, result, operation, error_type=UsbError):
         if result >= 0:
             return result
         detail = self.error_name(result).decode("ascii")
@@ -108,7 +116,7 @@ class Usb:
             detail += tr(". Check the WinUSB driver for both EFA device IDs")
         elif sys.platform == "linux" and result == -3:
             detail += tr(". Check the udev rule and reconnect the cartridge")
-        raise UsbError(result, operation, detail)
+        raise error_type(result, operation, detail)
 
     @contextmanager
     def context(self):
@@ -151,7 +159,8 @@ class Usb:
         with self.device_list(context) as raw_devices:
             for raw in raw_devices:
                 if self.identify(raw) == device:
-                    self.check(self.open(raw, c.byref(handle)), tr("Could not open USB on port {0}", device.port_name))
+                    self.check(self.open(raw, c.byref(handle)), tr("Could not open USB on port {0}", device.port_name),
+                               UsbAccessError)
                     break
             else:
                 raise UsbError(-4, tr("Cartridge disconnected"), tr("Reconnect the EFA and refresh the list"))
@@ -171,7 +180,8 @@ class UsbTransport:
         self.claimed = False
 
     def claim(self):
-        self.usb.check(self.usb.claim_interface(self.handle, 0), tr("Could not claim the USB interface"))
+        self.usb.check(self.usb.claim_interface(self.handle, 0), tr("Could not claim the USB interface"),
+                       UsbAccessError)
         self.claimed = True
 
     def control(self, direction, address, data):
@@ -245,7 +255,7 @@ def initialize(device, firmware=None):
                 if current.location == device.location and current.identity == expected_id:
                     return current
             time.sleep(0.2)
-    raise ValueError(tr("The EFA did not reappear with the application's firmware. Check the USB driver."))
+    raise FirmwareEnumerationError(tr("The EFA did not reappear with the application's firmware. Check the USB driver."))
 
 
 @dataclass(frozen=True)

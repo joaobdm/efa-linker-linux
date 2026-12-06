@@ -5,7 +5,7 @@ import argparse
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QLibraryInfo, QSettings, QSize, QStandardPaths, QThread, QTranslator, Qt, QUrl, Signal
+from PySide6.QtCore import QLibraryInfo, QLocale, QSettings, QSize, QStandardPaths, QThread, QTranslator, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPalette
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
@@ -13,14 +13,15 @@ from PySide6.QtWidgets import (
     QTabWidget, QVBoxLayout, QWidget,
 )
 
-from efa import BOOT_ID, SRAM_CAPACITY
+from efa import BOOT_ID, ROM_CAPACITY, SRAM_CAPACITY
 from efa_i18n import LANGUAGES, set_language, tr
 from efa_library import (
-    Demo, Image, InvalidTransfer, dump_rom, dump_save, dump_sram, file_name, import_rom,
-    list_roms, remove_rom, remove_save, repair_menu_names, restore_save,
+    BOOT_MENU_SIZE, MAX_GAME_NAME_LENGTH, Demo, Image, InvalidTransfer, dump_rom, dump_save, dump_sram,
+    file_name, import_rom, list_roms, remove_rom, remove_save, rename_rom, repair_menu_names, restore_save,
 )
 from efa_recovery import recover_menu, reset_cartridge
 from efa_usb import Cartridge, MANAGER_IDS, UsbError, discover, initialize
+import efa_usb_setup
 
 ASSETS = Path(__file__).with_name("assets")
 FLAGS = ASSETS / "flags"
@@ -163,14 +164,32 @@ class Manager(QMainWindow):
         layout.addWidget(self.tabs, 1)
 
         footer = QHBoxLayout()
+        transfer = QVBoxLayout()
+        transfer.setSpacing(4)
         self.status = self.label("", "status")
         self.status.setWordWrap(True)
+        transfer.addWidget(self.status)
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
         self.progress.setFixedSize(140, 9)
         self.progress.hide()
-        footer.addWidget(self.status, 1)
-        footer.addWidget(self.progress)
+        transfer.addWidget(self.progress)
+        footer.addLayout(transfer, 1)
+
+        self.storage = QWidget()
+        self.storage.setMinimumWidth(220)
+        storage_layout = QVBoxLayout(self.storage)
+        storage_layout.setContentsMargins(0, 0, 0, 0)
+        storage_layout.setSpacing(4)
+        self.storage_label = self.label("", "muted")
+        self.storage_label.setAlignment(Qt.AlignmentFlag.AlignRight)
+        storage_layout.addWidget(self.storage_label)
+        self.storage_bar = QProgressBar()
+        self.storage_bar.setRange(0, ROM_CAPACITY)
+        self.storage_bar.setTextVisible(False)
+        self.storage_bar.setFixedHeight(9)
+        storage_layout.addWidget(self.storage_bar)
+        footer.addWidget(self.storage)
         layout.addLayout(footer)
         self.retranslate()
 
@@ -201,10 +220,30 @@ class Manager(QMainWindow):
         self.game_list.setAccessibleName(tr("Games on the cartridge"))
         self.log.setAccessibleName(tr("Activity log"))
         for row, entry in enumerate(self.entries):
-            if not entry.title:
+            if not entry.display_title:
                 self.game_list.item(row).setText(tr("Untitled game"))
         self.status.setText(tr(self.status_message))
+        self.update_storage()
         self.enable_actions()
+
+    def update_storage(self):
+        available = isinstance(self.source, Cartridge) and self.menu_readable
+        self.storage.setVisible(available)
+        if not available:
+            return
+
+        used = max((entry.offset + entry.size for entry in self.entries), default=BOOT_MENU_SIZE)
+        locale = QLocale(self.language_picker.currentData())
+        mib = 1024**2
+        usage = tr("{0} of {1} MiB used · {2}%",
+                   locale.toString(used / mib, "f", 2),
+                   locale.toString(ROM_CAPACITY // mib),
+                   locale.toString(100 * used / ROM_CAPACITY, "f", 2))
+        self.storage_label.setText(usage)
+        self.storage_bar.setValue(used)
+        self.storage_bar.setAccessibleName(tr("Cartridge storage"))
+        self.storage_bar.setAccessibleDescription(usage)
+        self.storage.setToolTip(tr("Includes space reserved for the GBA menu."))
 
     def games_page(self):
         page = QWidget()
@@ -215,8 +254,9 @@ class Manager(QMainWindow):
         actions = QHBoxLayout()
         self.add_rom = self.button("Upload game…", self.pick_rom_import, primary=True)
         self.save_rom = self.button("Download game…", self.export_rom)
+        self.rename_game = self.button("Rename game…", self.request_rom_rename)
         self.delete_rom = self.button("Remove game…", self.request_rom_removal, danger=True)
-        for action in (self.add_rom, self.save_rom, self.delete_rom):
+        for action in (self.add_rom, self.save_rom, self.rename_game, self.delete_rom):
             actions.addWidget(action)
         actions.addStretch()
         layout.addLayout(actions)
@@ -280,9 +320,11 @@ class Manager(QMainWindow):
         self.save_sram = self.button("Back up all saves…", self.export_sram)
         self.open_backups = self.button("Open backup folder", self.show_backup_folder)
         self.reconnect_usb = self.button("Reconnect cartridge", self.pick_usb)
+        self.configure_usb = self.button("Set up USB…", self.setup_usb)
         backups.addWidget(self.save_sram)
         backups.addWidget(self.open_backups)
         backups.addWidget(self.reconnect_usb)
+        backups.addWidget(self.configure_usb)
         backups.addStretch()
         layout.addLayout(backups)
         menu_actions = QHBoxLayout()
@@ -346,6 +388,8 @@ class Manager(QMainWindow):
         self.connect_usb.setVisible(not cartridge)
         self.connect_usb.setEnabled(idle)
         self.reconnect_usb.setEnabled(idle and cartridge)
+        self.configure_usb.setVisible(efa_usb_setup.available())
+        self.configure_usb.setEnabled(idle)
         self.open_image.setEnabled(idle)
         self.link_sram.setEnabled(idle and isinstance(self.source, Image))
         self.refresh.setEnabled(idle and self.source is not None)
@@ -365,9 +409,10 @@ class Manager(QMainWindow):
 
         self.add_rom.setEnabled(can_write)
         self.save_rom.setEnabled(idle and entry is not None)
+        self.rename_game.setEnabled(can_write and entry is not None)
         self.delete_rom.setEnabled(can_write and entry is not None)
         self.save_panel.setVisible(entry is not None)
-        self.save_title.setText((entry.title or tr("Untitled game")) if entry else "")
+        self.save_title.setText((entry.display_title or tr("Untitled game")) if entry else "")
         self.save_hint.setVisible(entry is not None and (not has_save or not has_sram))
         self.save_hint.setText(tr("This game has no save." if not has_save else "Attach a backup in Advanced."))
         for action in (self.save_game, self.add_save, self.delete_save):
@@ -403,7 +448,7 @@ class Manager(QMainWindow):
         self.status.setText(tr(message))
 
     def run_task(self, message, action, on_success, *,
-                 error_message="Could not complete the operation. See Advanced for details."):
+                 error_message="Could not complete the operation. See Advanced for details.", offer_setup=False):
         task = Task(action, self)
         self.job = task
         self.last_stage = tr(message)
@@ -412,11 +457,11 @@ class Manager(QMainWindow):
         self.progress.setRange(0, 0)
         self.progress.show()
         task.progress.connect(self.task_progress)
-        task.finished.connect(lambda: self.finish(task, on_success, error_message))
+        task.finished.connect(lambda: self.finish(task, on_success, error_message, offer_setup))
         self.enable_actions()
         task.start()
 
-    def finish(self, task, on_success, error_message):
+    def finish(self, task, on_success, error_message, offer_setup):
         self.job = None
         self.progress.hide()
         self.enable_actions()
@@ -425,6 +470,10 @@ class Manager(QMainWindow):
         else:
             self.log.appendPlainText(f"{type(task.error).__name__}: {task.error}")
             message = error_message
+            if offer_setup and efa_usb_setup.can_install(task.error):
+                self.setup_usb()
+                task.deleteLater()
+                return
             if isinstance(task.error, InvalidTransfer):
                 message = str(task.error)
             elif isinstance(task.error, FileExistsError):
@@ -468,21 +517,22 @@ class Manager(QMainWindow):
         self.menu_readable = source is not None and menu_readable
         self.game_list.blockSignals(True)
         self.game_list.clear()
-        self.game_list.addItems([entry.title or tr("Untitled game") for entry in entries])
+        self.game_list.addItems([entry.display_title or tr("Untitled game") for entry in entries])
         self.game_list.blockSignals(False)
+        self.update_storage()
         self.enable_actions()
 
     def show_source(self, source, entries):
         self.set_source(source, entries)
         self.completed("Cartridge ready." if isinstance(source, Cartridge) else "Game list opened.", source.label)
 
-    def load(self, source):
+    def load(self, source, *, offer_setup=False):
         if isinstance(source, Cartridge):
             self.set_source(source, [], menu_readable=False)
         self.run_task("Loading games…", lambda report: read_menu(source),
                       lambda entries: self.show_source(source, entries),
                       error_message="Could not read the menu. See Advanced for recovery options."
-                      if isinstance(source, Cartridge) else "Could not open the game list.")
+                      if isinstance(source, Cartridge) else "Could not open the game list.", offer_setup=offer_setup)
 
     def reload(self):
         if self.source:
@@ -511,13 +561,20 @@ class Manager(QMainWindow):
             self.load(Image(self.source.path, sram))
 
     def pick_usb(self):
-        self.run_task("Looking for the cartridge…", lambda report: discover(), self.choose_usb,
+        self.find_usb(offer_setup=True)
+
+    def find_usb(self, *, offer_setup):
+        self.run_task("Looking for the cartridge…", lambda report: discover(),
+                      lambda devices: self.choose_usb(devices, offer_setup),
                       error_message="Could not search for the cartridge. See Advanced for details.")
 
-    def choose_usb(self, devices):
+    def choose_usb(self, devices, offer_setup):
         if not devices:
             if isinstance(self.source, Cartridge):
                 self.set_source(None, [])
+            if offer_setup and efa_usb_setup.available() and efa_usb_setup.windows_cartridge_present():
+                self.setup_usb()
+                return
             self.completed("No cartridge found.")
             return
         if len(devices) == 1:
@@ -530,13 +587,34 @@ class Manager(QMainWindow):
                 return
             device = devices[options.index(choice)]
         if device.identity in MANAGER_IDS:
-            self.load(Cartridge(device))
+            self.load(Cartridge(device), offer_setup=offer_setup)
         elif device.identity == BOOT_ID:
             self.run_task("Connecting the cartridge…",
-                          lambda report: Cartridge(initialize(device, self.firmware)), self.load,
-                          error_message="Could not connect to the cartridge. See Advanced for details.")
+                          lambda report: Cartridge(initialize(device, self.firmware)),
+                          lambda source: self.load(source, offer_setup=offer_setup),
+                          error_message="Could not connect to the cartridge. See Advanced for details.",
+                          offer_setup=offer_setup)
         else:
             self.completed("Disconnect and reconnect the cartridge to continue.")
+
+    def setup_usb(self):
+        if self.job is not None or not efa_usb_setup.available():
+            return
+        message = ("Allow the app to configure USB access for the EFA-Linker on this computer? "
+                   "Your operating system will ask for administrator approval.")
+        if not self.confirm("Set up USB", message, "Set up USB"):
+            self.completed("USB setup canceled.")
+            return
+
+        def done(installed):
+            if installed:
+                self.completed("USB setup complete.")
+                self.find_usb(offer_setup=False)
+            else:
+                self.completed("USB setup canceled.")
+
+        self.run_task("Setting up USB…", lambda report: efa_usb_setup.install(), done,
+                      error_message="Could not set up USB. See Advanced for details.")
 
     def target(self, title, name, file_filter):
         path, _ = QFileDialog.getSaveFileName(
@@ -658,7 +736,8 @@ class Manager(QMainWindow):
         entry, source = self.selected(), self.source
         if not isinstance(source, Cartridge) or self.job is not None or not entry or not entry.save_size:
             return
-        if self.confirm("Upload save", tr("Replace the save for {0} with the selected file?", entry.title), "Replace"):
+        if self.confirm("Upload save", tr("Replace the save for {0} with the selected file?", entry.display_title),
+                        "Replace"):
             self.run_task("Uploading save…",
                           lambda report: restore_save(source, entry, path, self.backups, report),
                           lambda backup: self.completed("Save uploaded." if backup else "The save already matches.", backup))
@@ -667,10 +746,34 @@ class Manager(QMainWindow):
         entry, source = self.selected(), self.source
         if not isinstance(source, Cartridge) or self.job is not None or not entry or not entry.save_size:
             return
-        if self.confirm("Remove save", tr("Remove the saved progress for {0}?", entry.title), "Remove save"):
+        if self.confirm("Remove save", tr("Remove the saved progress for {0}?", entry.display_title), "Remove save"):
             self.run_task("Removing save…",
                           lambda report: remove_save(source, entry, self.backups, report),
                           lambda backup: self.completed("Save removed." if backup else "The save is already empty.", backup))
+
+    def request_rom_rename(self):
+        source, entry = self.source, self.selected()
+        if not self.rename_game.isEnabled():
+            return
+
+        row = self.game_list.currentRow()
+        name, accepted = QInputDialog.getText(
+            self, tr("Rename game"),
+            tr("Use up to {0} characters with letters, numbers, spaces, hyphens, or periods.", MAX_GAME_NAME_LENGTH),
+            text=entry.display_title,
+        )
+        if not accepted or name == entry.display_title:
+            return
+
+        def done(result):
+            entries, backup = result
+            self.set_source(source, entries)
+            self.game_list.setCurrentRow(row)
+            self.completed("Game renamed." if backup else "The game name already matches.", backup)
+
+        self.run_task("Renaming game…",
+                      lambda report: rename_rom(source, entry, name, self.backups, report),
+                      done, error_message="Could not rename the game. See Advanced for details.")
 
     def request_rom_removal(self):
         entry, source = self.selected(), self.source
@@ -683,7 +786,8 @@ class Manager(QMainWindow):
             self.completed("Game removed.", *backups)
 
         save_note = tr(" Its save will also be removed.") if entry.save_size else ""
-        if self.confirm("Remove game", tr("Remove {0} from the cartridge?{1}", entry.title, save_note), "Remove game"):
+        if self.confirm("Remove game", tr("Remove {0} from the cartridge?{1}", entry.display_title, save_note),
+                        "Remove game"):
             self.run_task("Removing game…",
                           lambda report: remove_rom(source, entry, self.backups, report),
                           done, error_message="Could not remove the game. See Advanced for details.")

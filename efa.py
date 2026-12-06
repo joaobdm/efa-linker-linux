@@ -5,7 +5,7 @@ import argparse
 from contextlib import contextmanager, suppress
 import ctypes
 import errno
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import io
 import os
@@ -655,6 +655,12 @@ class RomEntry:
     code: str
     save_offset: int
     save_size: int
+    # The name in the menu can change independently of the ROM and save.
+    menu_name: str = field(default="", compare=False)
+
+    @property
+    def display_title(self):
+        return self.menu_name or self.title
 
 
 def menu_records(cart, first_block):
@@ -683,8 +689,12 @@ def menu_records(cart, first_block):
 
 
 def menu_entries(cart, first_block):
+    yield from entries_from_records(menu_records(cart, first_block))
+
+
+def entries_from_records(records):
     save_offset = 0
-    for offset, size, header in menu_records(cart, first_block):
+    for offset, size, header in records:
         title = gba_title(header)
         save_size = header[0xba] * 0x1000
         if header[0xb2] == 0x96 and (offset or title not in ("EFABoot", "EFANdsBoot")):

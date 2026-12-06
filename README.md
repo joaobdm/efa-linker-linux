@@ -15,30 +15,28 @@ Manage Game Boy Advance games and saves on the **EFA-Linker Simple 512** over US
 
 ## Requirements and installation
 
-The supported cartridge is the **EFA-Linker Simple 512**, with **512 Mbit (64 MiB) of flash** for games and **512 KiB of SRAM** for saves. Physical USB transfers were tested on Fedora, and the included menu was tested on a physical GBA. The Windows package passed the desktop smoke test. USB transfers on Windows still need testing with a physical cartridge.
+The supported cartridge is the **EFA-Linker Simple 512**, with **512 Mbit (64 MiB) of flash** for games and **512 KiB of SRAM** for saves. USB setup and transfers were tested on Fedora, and the included menu was tested on a physical GBA. The Windows package and its bundled helper passed smoke tests in Wine. WinUSB installation and transfers on Windows still need testing with a physical cartridge.
 
 The [release assets](https://github.com/joaobdm/efa-linker-linux/releases/latest) include an x86-64 Linux AppImage, an x86-64 Windows portable executable, the Linux USB access rule, and a `SHA256SUMS` file for verifying downloads. Both packages include the project firmware and menu.
 
 ### Linux AppImage
 
-1. Download the `.AppImage` and `70-efa-linker.rules` from the release.
-2. Run the commands below from the download directory. On Fedora, install libusb with `sudo dnf install libusb1` if needed. On other distributions, look for libusb 1.0 in your package manager.
+1. Download the `.AppImage`, make it executable with `chmod +x EFA-Linker-Manager-*-linux-x86_64.AppImage`, and open it from your desktop session. If FUSE is unavailable, run the AppImage with `--appimage-extract-and-run`.
+2. Connect the cartridge and click **Connect**. If the app offers **Set up USB**, approve the system's administrator prompt. The app installs the udev rule, applies it to matching USB devices, and retries the connection.
 
-   ```sh
-   chmod +x EFA-Linker-Manager-*-linux-x86_64.AppImage
-   sudo install -m 0644 70-efa-linker.rules /etc/udev/rules.d/70-efa-linker.rules
-   sudo udevadm control --reload-rules
-   ```
+If the desktop has no polkit authentication agent, or you are using v0.1.0, download `70-efa-linker.rules` and install it from a terminal with the commands below. Reconnect the cartridge afterward.
 
-3. Reconnect the cartridge to apply the rule. Open the AppImage from your desktop session. If FUSE is unavailable, run the AppImage with `--appimage-extract-and-run`.
-
-Use the current udev rule when updating from a version that used the legacy firmware.
+```sh
+sudo install -m 0644 70-efa-linker.rules /etc/udev/rules.d/70-efa-linker.rules
+sudo udevadm control --reload-rules
+```
 
 ### Windows portable executable
 
 1. Download the Windows `.exe` and put it in a writable folder. Start it directly. The app keeps its language setting and automatic backups in `EFA Linker Manager Data` beside the executable.
-2. Connect the cartridge and use Zadig to install **WinUSB** for USB ID `04b4:6473`. Check the VID/PID in Zadig before installing. [Zadig](https://zadig.akeo.ie/) · [libusb on Windows](https://github.com/libusb/libusb/wiki/Windows)
-3. Click **Connect** in the manager to load the USB firmware. The cartridge reappears as `0548:1007`. Install **WinUSB** for that ID as well, then click **Connect** again to open the initialized cartridge.
+2. Connect the cartridge and click **Connect**. If the app offers **Set up USB**, approve the Windows administrator prompt. The bundled helper configures WinUSB for startup (`04b4:6473`) and for the running firmware (`0548:1007`). The app retries the connection when setup finishes.
+
+For v0.1.0 and when running directly from source, use Zadig to install **WinUSB** for `04b4:6473`. Click **Connect** to load the firmware, keep the cable connected, and set up WinUSB for the new ID `0548:1007`. Then click **Connect** again. [Zadig](https://zadig.akeo.ie/) · [libusb on Windows](https://github.com/libusb/libusb/wiki/Windows)
 
 ### First connection
 
@@ -54,6 +52,7 @@ Take the cartridge out of the GBA, plug it into the computer, and click **Connec
 | **Cartridge connected** / **Read-only mode** | Shows whether you are managing a physical cartridge or browsing a local image or demo. |
 | **🇺🇸 English / 🇧🇷 Português** | Switches the app language. English is the default, and the app remembers your choice. |
 | Status and progress bar | Shows the current or most recent action. While a task is running, transfer controls are disabled. Wait for the result before unplugging the cartridge. |
+| Storage bar | In the lower right, shows the used space, total flash capacity, and percentage used on the connected cartridge. This includes the space reserved for the GBA menu. |
 
 ### Games tab
 
@@ -63,7 +62,10 @@ The left side shows the games in cartridge order. Selecting a game opens its **G
 | --- | --- |
 | **Upload game…** | Sends a `.gba` file or a ZIP containing one `.gba`. The game is appended to the list. You can also drag the file onto the **Games** tab. |
 | **Download game…** | Copies the selected game to your computer as a `.gba` file. Also works with a local flash image. |
+| **Rename game…** | Changes the display name in the desktop app and on compatible GBA menus. The game and its save stay in place. Future game and save downloads suggest the new name. |
 | **Remove game…** | Removes the selected game and its save after confirmation. The app backs up the affected data and keeps the remaining games and saves in order. Future uploads can reuse the freed space. |
+
+Game names can use up to 31 characters with letters, numbers, spaces, hyphens, and periods. The app removes accents and uses uppercase for the GBA menu.
 
 ### Game save panel
 
@@ -85,6 +87,7 @@ The panel follows the selected game. A game with no allocated save space shows *
 | **Back up all saves…** | Saves all 512 KiB of SRAM to one `.bin` file. The app compares two readings and reports the file's SHA-256 hash in the log. |
 | **Open backup folder** | Opens the folder where the app stores automatic backups for writes, recovery, and resets. |
 | **Reconnect cartridge** | Searches for the cartridge again and reloads its game list. Use it after reconnecting the USB cable while the app still shows a cartridge. |
+| **Set up USB…** | Opens the same one-time USB setup manually when available. The setup requests administrator approval and retries the connection. |
 | **Install GBA menu…** | Installs or updates the project's on-console menu. The app checks the cartridge layout and keeps the current games and saves. |
 | **Fix names on GBA** | Fills blank names in supported menus using the titles in the game's ROM headers. Existing names are kept. |
 | **Restore GBA menu from backup…** | Uses a compatible backup menu and rebuilds its list from the games currently on the cartridge. |
@@ -176,11 +179,11 @@ Run `python3 efa.py --help` to list commands. Put `--language pt-BR` before the 
 
 To rebuild the firmware and menu, run `make -B -C firmware` with SDCC, Clang, LLD, and llvm-objcopy installed. On Fedora, pass `SDCC=sdcc-sdcc`. The runnable images are already included in the repository.
 
-Run `python -m unittest discover -s tests` for automated tests, including transfers and recovery on an in-memory cartridge. To build release packages on Ubuntu 22.04 or Windows x64, install the system dependencies listed in the workflow and run the commands below with Python 3.12. The Windows build uses 7-Zip. [Packaging workflow](.github/workflows/package.yml)
+Run `python -m unittest discover -s tests` for automated tests, including transfers and recovery on an in-memory cartridge. To build release packages on Ubuntu 22.04 or Windows x64, install the system dependencies listed in the workflow and run the commands below with Python 3.12. The Windows build uses 7-Zip and MSBuild with the Visual Studio 2022 C++ tools. [Packaging workflow](.github/workflows/package.yml)
 
 ```sh
 python -m pip install -r packaging/requirements.txt
-python packaging/build.py v0.1.0
+python packaging/build.py v0.1.1
 ```
 
 Versioned artifacts appear in `dist/release/`. Git ignores local legacy packages, ROMs, saves, and dumps.
