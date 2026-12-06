@@ -26,6 +26,8 @@ MENU_NAME_SIZE = 32
 MENU_MAX_GAMES = 64
 BOOT_MENU_SIZE = 5 * ROM_BLOCK
 BUNDLED_MENU = Path(__file__).with_name("firmware") / "menu.rom"
+PREVIOUS_MENU_SIZE = 2364
+PREVIOUS_MENU_SHA256 = "340921ddccbce48477735a86d2f251f9402b7c796ee385e9c00a9d4673cce972"
 GBA_LOGO_SHA256 = "08a0153cfd6b0ea54b938f7d209933fa849da0d56f5a34c481060c9ff2fad818"
 
 
@@ -359,7 +361,10 @@ def bundled_menu_matches(loader):
     if loader[0xa0:0xb0] != b"EFABoot\0\0\0\0\0EFAM":
         return False
     template = BUNDLED_MENU.read_bytes()
-    return loader[:4] == template[:4] and loader[0xc0:len(template)] == template[0xc0:]
+    if loader[:4] != template[:4]:
+        return False
+    return (loader[0xc0:len(template)] == template[0xc0:]
+            or hashlib.sha256(loader[0xc0:PREVIOUS_MENU_SIZE]).hexdigest() == PREVIOUS_MENU_SHA256)
 
 
 def gba_boot_logo(header):

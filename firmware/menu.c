@@ -48,15 +48,12 @@ static unsigned collect_games(void)
     uint8_t flag = boot[0xbe / 2] & 0xff;
     unsigned count = 0;
     uint16_t save_units = 0;
-    unsigned bank = 0;
 
     while (flag == 0xce && offset >= BLOCK_BYTES && offset < FLASH_BYTES && count < MAX_GAMES) {
-        if (offset >= BANK_BYTES && bank == 0) {
-            bank = 1;
-            mapper_write(0x09880000, bank);
-        }
-        // ROM wait-state 1 is the second address window of the mapper.
-        const volatile uint8_t *header = (const volatile uint8_t *)(ROM_START + offset);
+        // Map each header at the same address from which the GBA boots that game.
+        const uint16_t page = offset / BLOCK_BYTES;
+        mapper_write(0x09880000, page);
+        const volatile uint8_t *header = (const volatile uint8_t *)ROM_START;
         const volatile uint16_t *words = (const volatile uint16_t *)header;
         uint32_t size = (uint32_t)words[0xb8 / 2] * BLOCK_BYTES;
         uint16_t save_size = header[0xba];
@@ -65,7 +62,7 @@ static unsigned collect_games(void)
                 || (flag != 0xce && flag != 0xcf) || save_size > 128 - save_units)
             break;
         struct game *entry = &games[count++];
-        entry->offset_blocks = offset / BLOCK_BYTES;
+        entry->offset_blocks = page;
         entry->save_units = save_units;
         entry->save_size_units = save_size;
         for (unsigned i = 0; i < 12; ++i)
@@ -74,8 +71,7 @@ static unsigned collect_games(void)
         offset += size;
         save_units += save_size;
     }
-    if (bank)
-        mapper_write(0x09880000, 0);
+    mapper_write(0x09880000, 0);
 
     for (unsigned i = 0; i < count; ++i) {
         const volatile uint8_t *name = (const volatile uint8_t *)(NAME_BASE + i * 32);

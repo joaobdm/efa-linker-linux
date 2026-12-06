@@ -124,6 +124,8 @@ O aplicativo verifica um backup do setor afetado da flash e da SRAM, depois
 instala e confere o menu. Ele preserva os jogos, os saves e os nomes que já
 estavam nos menus compatíveis. Quando terminar, desconecte o cabo USB e
 ligue o cartucho no GBA.
+Use **Instalar menu no GBA…** novamente para atualizar uma cópia anterior
+do menu do projeto.
 
 O menu incluído reaproveita o cabeçalho de inicialização do GBA presente no
 cartucho. Num cartucho apagado, o envio do primeiro jogo cria o menu com o
@@ -187,6 +189,8 @@ revisão USB `0102` para identificá-lo quando o chip reaparece no USB.
 Os menus do GBA exibem os nomes a partir de uma tabela em `0x7800` com
 64 entradas de 32 bytes, na ordem dos jogos. O aplicativo preserva nomes
 existentes e faz backup da região antes de gravar a tabela.
+O menu incluído mapeia a página inicial de cada jogo para ler seu cabeçalho,
+inclusive para os jogos na segunda metade da flash.
 
 O comando Linux `test-write` serve para o experimento original de
 laboratório. A gravação da interface confere a identificação

@@ -122,6 +122,7 @@ The app verifies a backup of the affected flash sector and SRAM, then
 installs and verifies the menu. It keeps the installed games, their saves,
 and existing names from supported menus. When installation finishes,
 disconnect the USB cable and start the cartridge in the GBA.
+Use **Install GBA menu…** again to update an earlier copy of the project menu.
 
 The included menu reuses the GBA boot header from the cartridge. On an
 erased cartridge, uploading the first game creates the menu using that
@@ -183,6 +184,8 @@ when the device reappears.
 The GBA menus display game names from a table at `0x7800` with 64
 32-byte entries in game order. The app preserves existing names and
 backs up the region before writing the table.
+The included menu maps each game's starting page while reading its header,
+including games in the second 32 MiB of the cartridge.
 
 The Linux `test-write` command is for the original lab experiment.
 The app checks for Intel flash ID `0089:8816` and verifies written
