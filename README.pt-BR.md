@@ -1,155 +1,161 @@
 # EFA Linker Manager
 
-[![en](https://img.shields.io/badge/lang-en-red.svg)](README.md)
-[![pt-BR](https://img.shields.io/badge/lang-pt--BR-green.svg)](README.pt-BR.md)
+[![US flag](assets/flags/us.png) English](README.md) · [![Bandeira do Brasil](assets/flags/br.png) Português](README.pt-BR.md)
 
-Gerenciador de ROMs e saves do EFA-Linker Simple 512 para Linux e Windows.
-A interface Qt usa o mesmo leitor para o cartucho USB e para imagens
-locais da flash.
+Gerencie jogos e saves de Game Boy Advance no **EFA-Linker Simple 512** via USB. O aplicativo roda no Linux e no Windows e inclui o firmware USB e o menu de jogos do GBA. Também é possível abrir um backup da flash e extrair jogos e saves sem conectar o cartucho.
 
-- Envia, baixa e remove jogos. Aceita `.gba` e `.zip` com um único jogo `.gba`.
-- Envia, baixa e remove o save do jogo selecionado no painel lateral.
-- Confere as gravações por releitura e salva backups antes de alterar a flash ou a SRAM.
-- A aba **Avançado** reúne backups, detalhes técnicos e abertura de imagens locais.
+[Baixar a versão mais recente](https://github.com/joaobdm/efa-linker-linux/releases/latest)
 
-O firmware USB incluído foi testado no Fedora com um EFA Simple 512.
-O aplicativo fez um backup completo do cartucho, verificou gravações na
-flash e na SRAM e restaurou as áreas de teste. O menu incluído foi instalado
-preservando os jogos e saves existentes. No GBA, ele exibiu os cinco nomes e
-abriu um jogo. O caminho USB do Windows aguarda validação com o cartucho.
+- [Requisitos e instalação](#requisitos-e-instalação)
+- [Interface do aplicativo](#interface-do-aplicativo)
+- [Transferência de jogos e saves](#transferência-de-jogos-e-saves)
+- [Menu do GBA e recuperação](#menu-do-gba-e-recuperação)
+- [Solução de problemas](#solução-de-problemas)
+- [Desenvolvimento e diagnóstico](#desenvolvimento-e-diagnóstico)
 
-## Baixar e executar
+## Requisitos e instalação
 
-Baixe o AppImage para Linux ou o executável portátil para Windows nas [releases do GitHub](https://github.com/joaobdm/efa-linker-linux/releases/latest). Os dois pacotes são para x86-64 e incluem o firmware USB e o menu do GBA.
+O modelo compatível é o **EFA-Linker Simple 512**, com **512 Mbit (64 MiB) de flash** para jogos e **512 KiB de SRAM** para saves. As transferências via USB foram testadas no Fedora e o menu foi testado em um GBA físico. O pacote do Windows passou pelo teste de abertura da interface. As transferências via USB no Windows ainda precisam ser testadas com um cartucho físico.
 
-- **Linux**. Dê permissão de execução ao `.AppImage` e abra o arquivo. Se
-  o FUSE estiver indisponível, execute o AppImage com
-  `--appimage-extract-and-run`. Instale a regra `70-efa-linker.rules` da
-  release uma vez para liberar o acesso ao USB.
-- **Windows**. Abra o `.exe` diretamente. Para usar o cartucho físico,
-  siga a configuração do WinUSB abaixo. O executável guarda o idioma e
-  os backups na pasta `EFA Linker Manager Data`, ao lado do `.exe`.
+A [página de releases](https://github.com/joaobdm/efa-linker-linux/releases/latest) oferece um AppImage para Linux x86-64, um executável portátil para Windows x86-64, a regra de acesso USB do Linux e o arquivo `SHA256SUMS` para conferir os downloads. Os dois pacotes incluem o firmware e o menu do projeto.
 
-## Executar a partir do código-fonte
+### AppImage no Linux
 
-Use Python 3.10 ou posterior com uma versão compatível do PySide6.
-O aplicativo abre em inglês por padrão. Selecione **🇧🇷 Português** no
-canto superior direito para mudar o idioma. A escolha fica salva.
+1. Baixe o `.AppImage` e o arquivo `70-efa-linker.rules` da release.
+2. Na pasta onde baixou os arquivos, rode os comandos a seguir. No Fedora, se necessário, instale a libusb com `sudo dnf install libusb1`. Em outras distribuições, procure a libusb 1.0 no gerenciador de pacotes.
+
+   ```sh
+   chmod +x EFA-Linker-Manager-*-linux-x86_64.AppImage
+   sudo install -m 0644 70-efa-linker.rules /etc/udev/rules.d/70-efa-linker.rules
+   sudo udevadm control --reload-rules
+   ```
+
+3. Reconecte o cartucho para aplicar a regra e abra o AppImage na sua sessão gráfica. Se o FUSE estiver indisponível, execute o AppImage com `--appimage-extract-and-run`.
+
+Ao atualizar de uma versão que usava o firmware antigo, instale a regra udev atual.
+
+### Executável portátil no Windows
+
+1. Baixe o `.exe`, coloque-o em uma pasta em que você possa gravar arquivos e abra-o diretamente. O aplicativo guarda o idioma e os backups automáticos na pasta `EFA Linker Manager Data`, ao lado do executável.
+2. Conecte o cartucho e use o Zadig para instalar o **WinUSB** para o ID USB `04b4:6473`. Confira o VID/PID exibido antes de instalar. [Zadig](https://zadig.akeo.ie/) · [libusb no Windows](https://github.com/libusb/libusb/wiki/Windows)
+3. Clique em **Conectar** no aplicativo para carregar o firmware USB. O cartucho reaparece com o ID `0548:1007`. Instale o **WinUSB** também para esse ID e clique novamente em **Conectar** para abrir o cartucho inicializado.
+
+### Primeira conexão
+
+Retire o cartucho do GBA, conecte-o ao computador e clique em **Conectar**. Se houver mais de um cartucho compatível, escolha pela porta USB. O aplicativo carrega o firmware incluído na RAM do chip Cypress quando necessário e lê a lista de jogos. O LED fica **verde** em repouso e **vermelho** durante a leitura ou gravação de jogos, saves ou do menu.
+
+## Interface do aplicativo
+
+### Barra superior e status
+
+| Controle | O que faz |
+| --- | --- |
+| **Conectar** | Procura o cartucho no USB e carrega a lista de jogos. Com o cartucho aberto, use **Reconectar cartucho** em **Avançado** para procurar novamente. |
+| **Cartucho conectado** / **Modo de leitura** | Indica se você está gerenciando um cartucho físico ou consultando uma imagem local ou a demonstração. |
+| **🇺🇸 English / 🇧🇷 Português** | Troca o idioma do aplicativo. O padrão é inglês, e a escolha fica salva. |
+| Status e barra de progresso | Mostram a operação atual ou o resultado da última operação. Durante uma tarefa, os controles de transferência ficam desabilitados. Aguarde o resultado antes de retirar o cabo. |
+
+### Aba Jogos
+
+O lado esquerdo mostra os jogos na ordem em que estão no cartucho. Ao selecionar um jogo, o painel **Save do jogo** aparece à direita. O envio e a remoção exigem um cartucho conectado por USB com acesso à escrita e um menu legível.
+
+| Controle | O que faz |
+| --- | --- |
+| **Enviar jogo…** | Envia um arquivo `.gba` ou um ZIP com um único `.gba`. O jogo entra no fim da lista. Também é possível arrastar o arquivo para a aba **Jogos**. |
+| **Baixar jogo…** | Copia o jogo selecionado para o computador como arquivo `.gba`. Também funciona com uma imagem local da flash. |
+| **Remover jogo…** | Remove o jogo selecionado e seu save após confirmação. O aplicativo salva uma cópia dos dados afetados e mantém os outros jogos e saves em ordem. Novos envios podem aproveitar o espaço liberado. |
+
+### Painel Save do jogo
+
+O painel acompanha o jogo selecionado. Se ele não tem espaço reservado para saves, aparece a mensagem **Este jogo não tem save.** Ao abrir uma imagem local da flash, vincule o backup correspondente da SRAM para baixar saves.
+
+| Controle | O que faz |
+| --- | --- |
+| **Baixar save…** | Copia apenas o progresso salvo desse jogo para um arquivo `.sav`. |
+| **Enviar save…** | Substitui o save do jogo selecionado pelo arquivo `.sav` ou `.srm`, após confirmação. Você também pode arrastar o save para a aba **Jogos** com esse jogo selecionado. |
+| **Remover save…** | Apaga o progresso salvo do jogo selecionado após confirmação. O jogo continua instalado. |
+
+### Aba Avançado
+
+| Controle | O que faz |
+| --- | --- |
+| **Abrir imagem da flash…** | Abre um arquivo local `.bin` ou `.img` em modo de leitura. Você pode baixar os jogos se a imagem contiver um menu legível e os jogos da lista. |
+| **Vincular backup de SRAM…** | Associa à imagem da flash o backup correspondente de **512 KiB** de SRAM (`.bin` ou `.sav`) para permitir o download de saves individuais. |
+| **Atualizar lista** | Relê os jogos do cartucho ou da imagem em uso. |
+| **Backup de todos os saves…** | Salva os 512 KiB de SRAM em um único arquivo `.bin`. O aplicativo compara duas leituras e informa o hash SHA-256 do arquivo no registro. |
+| **Abrir pasta de backups** | Abre a pasta que guarda as cópias automáticas feitas antes de gravações, recuperações e resets. |
+| **Reconectar cartucho** | Procura o cartucho novamente e recarrega a lista. Use depois de reconectar o cabo USB se o aplicativo ainda mostra um cartucho conectado. |
+| **Instalar menu no GBA…** | Instala ou atualiza o menu do projeto que aparece no console. O aplicativo verifica o formato dos dados do cartucho e mantém os jogos e saves atuais. |
+| **Corrigir nomes no GBA** | Preenche nomes em branco em menus compatíveis usando os títulos dos cabeçalhos das ROMs. Os nomes existentes são preservados. |
+| **Restaurar menu do GBA de um backup…** | Usa um menu de backup compatível e reconstrói a lista com os jogos que estão hoje no cartucho. |
+| **Apagar tudo e reinstalar o menu…** | Cria um backup completo e verificado, apaga todos os jogos e saves e instala um menu vazio. |
+| Detalhes da seleção | Mostra o código do jogo, o tamanho e a posição da ROM na flash e o tamanho e a posição do save na SRAM. |
+| **Registro de operações** | Mostra as etapas recentes, os caminhos dos backups, o resultado das verificações e os detalhes dos erros. |
+
+## Transferência de jogos e saves
+
+Para levar um save de um emulador como o mGBA ao cartucho, primeiro envie o jogo. Em seguida, selecione-o e use **Enviar save…** com o arquivo do mesmo jogo e versão. Para levar o save de volta ao emulador, use **Baixar save…** no mesmo painel.
+
+- **Jogos** podem ter até 32 MiB cada. O cartucho comporta até 64 jogos, de acordo com o espaço disponível na flash e na SRAM. O aplicativo aceita ROMs sem tipo de save detectado, com SRAM ou com EEPROM identificável. ROMs com save Flash detectado são recusadas.
+- **Saves** normalmente precisam ter o tamanho reservado para o jogo. O aplicativo também aceita saves de 512 bytes para jogos identificados com EEPROM. Um arquivo maior pode ser aceito se os bytes excedentes forem preenchimento uniforme com `00` ou `FF` e o arquivo couber na SRAM.
+- **Espaço livre** é reaproveitado automaticamente no envio. Se houver dados antigos em setores que o jogo novo precisa ocupar, o aplicativo salva uma cópia desses setores antes de reutilizá-los e preserva os dados dos jogos vizinhos.
+
+## Menu do GBA e recuperação
+
+### Instalar e usar o menu
+
+O firmware USB e o menu do GBA têm funções diferentes. O firmware USB roda na RAM do Cypress e é carregado de novo depois que o cartucho perde a alimentação via USB. O menu do GBA fica na flash e continua instalado quando você leva o cartucho ao console. Os dois são compilados a partir do [código do firmware](firmware/).
+
+1. Conecte o cartucho e escolha **Avançado** → **Instalar menu no GBA…** para instalar ou atualizar o menu.
+2. Confirme e aguarde a mensagem de conclusão. O aplicativo faz backup do setor da flash afetado e da SRAM e verifica o menu gravado, os dados vizinhos e os saves. Os nomes existentes em menus compatíveis são preservados.
+3. Desconecte o USB e ligue o GBA com o cartucho inserido. Use **↑ / ↓** para navegar. A lista mostra até dez jogos por vez e rola à medida que você navega. Aperte **A** ou **START** para abrir o jogo selecionado. O menu lista e abre jogos gravados nas duas metades da flash.
+
+Em um cartucho apagado, o envio do primeiro jogo pode inicializar o menu usando o cabeçalho de inicialização do próprio jogo. O envio e a remoção de jogos atualizam a tabela de nomes em menus compatíveis.
+
+### Recuperar o menu ou recomeçar
+
+Se os nomes estiverem em branco no GBA e a lista estiver correta no computador, comece por **Corrigir nomes no GBA**. Se uma versão anterior do menu do projeto deixou de mostrar jogos na segunda metade da flash, use **Instalar menu no GBA…** para atualizá-la.
+
+A recuperação e o reset ficam disponíveis quando a conexão USB funciona, mesmo que a lista de jogos esteja ilegível. **Restaurar menu do GBA de um backup…** recupera o menu a partir de um backup compatível do menu ou da flash e verifica as entradas dos jogos atuais antes de gravar. Se as entradas também estiverem danificadas, a operação para antes da gravação.
+
+Use **Apagar tudo e reinstalar o menu…** quando quiser começar com o cartucho vazio. O reset pode levar vários minutos e gera um backup completo antes de apagar os dados. Esse backup contém `flash.bin`, `efa-sram.bin` e `SHA256SUMS`. O backup de recuperação do menu contém o setor afetado da flash e toda a SRAM. Nos dois casos, os arquivos são sincronizados com o disco e relidos para conferir os hashes.
+
+Para extrair arquivos de um backup completo com menu legível, carregue o `flash.bin` com **Abrir imagem da flash…** e vincule o `efa-sram.bin` correspondente. Baixe os jogos e saves desejados para poder enviá-los ao cartucho individualmente.
+
+## Solução de problemas
+
+| Sintoma | O que verificar |
+| --- | --- |
+| O aplicativo não encontra o cartucho. | Confira a configuração do [Linux](#appimage-no-linux) ou do [Windows](#executável-portátil-no-windows). Reconecte o cabo, tente uma porta USB diretamente no computador e procure de novo. |
+| A lista abre, mas os controles de envio e remoção estão desabilitados. | Confira a origem dos dados na barra superior. Imagens locais e a demonstração abrem em modo de leitura. No cartucho USB, um menu danificado também pode desabilitar esses controles. |
+| O painel indica que o jogo não tem save. | Confira o tipo de save da ROM e se o jogo tem espaço reservado para ele. Se estiver usando uma imagem com espaço de save reservado para o jogo, vincule o backup de SRAM correspondente em **Avançado**. |
+| Uma transferência parou após desconexão ou queda de energia. | Reconecte o cartucho, atualize a lista e confira o **Registro de operações** e a pasta indicada por **Abrir pasta de backups**. Uma gravação interrompida pode deixar um jogo, save ou menu incompleto. O aplicativo verifica as gravações e tenta restaurar os dados anteriores em algumas operações quando ainda consegue acessar o cartucho. Use os backups se precisar recuperar dados. |
+
+## Desenvolvimento e diagnóstico
+
+O código Python separa a interface, a comunicação USB, o gerenciamento de jogos e saves e a recuperação. A pasta de firmware contém o código-fonte e os arquivos compilados para o Cypress FX1 e o menu do GBA. [Interface](efa_manager.py) · [Comunicação USB](efa_usb.py) · [Jogos e saves](efa_library.py) · [Recuperação](efa_recovery.py) · [Firmware](firmware/)
+
+### Executar a partir do código-fonte
+
+Use Python 3.10 ou posterior e libusb 1.0 para acesso ao USB. A interface usa PySide6. No Windows, coloque uma `libusb-1.0.dll` com a mesma arquitetura do Python na pasta de `efa_manager.py`. [Downloads da libusb](https://github.com/libusb/libusb/releases)
 
 ```sh
 python -m pip install -r requirements.txt
 python efa_manager.py
 ```
 
-Use `python efa_manager.py --usb` para procurar o cartucho ao abrir.
-Use `python efa_manager.py --demo` para experimentar a interface com
-dados fictícios. O comando abaixo abre backups existentes pelo terminal.
+| Opção de inicialização | O que faz |
+| --- | --- |
+| `--usb` | Procura o cartucho ao iniciar o aplicativo. |
+| `--demo` | Abre a interface com dados de demonstração gerados pelo projeto para experimentar a interface e os controles de download. |
+| `--image efa-flash.bin` | Abre uma imagem local da flash ao iniciar. O tamanho precisa ser múltiplo de 32 KiB e de até 64 MiB. |
+| `--sram efa-sram.bin` | Vincula um backup de SRAM ao iniciar, quando usada com `--image`. |
+| `--firmware` | Aceita o ZIP original do EFA Simple 1.0 ou o `efasinit.sys` como firmware USB alternativo para diagnóstico. |
+| `--boot-menu` | Aceita o `EFABoot.bin` original ou o ZIP do EFA Simple 1.0 como fonte do menu no reset. |
 
-```sh
-python efa_manager.py --image efa-flash.bin --sram efa-sram.bin
-```
+### CLI de diagnóstico no Linux
 
-## Conectar o cartucho
-
-Conecte o cartucho fora do GBA. O chip Cypress aparece inicialmente como
-`04b4:6473` e volta como `0548:1007` quando recebe o firmware em RAM.
-
-Clique em **Conectar** para carregar o firmware incluído na RAM do cartucho.
-O firmware USB e o menu do GBA são compilados a partir do código em [`firmware/`](firmware/).
-O aplicativo usa esses arquivos tanto para conectar quanto para recuperar ou
-reinstalar o menu.
-
-Para diagnóstico, `--firmware` aceita o ZIP original do EFA Simple 1.0
-ou `efasinit.sys`, e `--boot-menu` aceita o menu original para o reset.
-
-### Linux
-
-Instale libusb 1.0. No Fedora com uma sessão de desktop local, a regra
-abaixo permite o acesso ao USB pelo usuário da sessão.
-
-```sh
-sudo dnf install libusb1
-sudo install -m 0644 70-efa-linker.rules /etc/udev/rules.d/70-efa-linker.rules
-sudo udevadm control --reload-rules
-```
-
-Instale a regra atual ao atualizar de uma versão que usava o firmware legado.
-Reconecte o cartucho para aplicar a regra e abra o programa na sua sessão.
-
-### Windows
-
-1. Ao executar pelo código-fonte, coloque `libusb-1.0.dll` da mesma
-   arquitetura do Python ao lado de `efa_manager.py`. O `.exe` portátil
-   já inclui libusb. [Releases do libusb](https://github.com/libusb/libusb/releases)
-2. Com o cartucho conectado, use o Zadig para associar **WinUSB** ao
-   dispositivo `04b4:6473`. Confira o VID/PID exibido antes de instalar.
-   [Zadig](https://zadig.akeo.ie/) · [libusb no Windows](https://github.com/libusb/libusb/wiki/Windows)
-3. Clique em **Conectar** no aplicativo para carregar o firmware no
-   cartucho. Quando ele aparecer como `0548:1007`, confira o novo ID
-   no Zadig e associe **WinUSB** a ele também. Clique em **Conectar**
-   para abrir o cartucho já inicializado.
-
-## Transferir ROMs e saves
-
-Na aba **Jogos**, use **Enviar jogo…** ou arraste um `.gba` ou `.zip`
-para a janela. O jogo entra no fim da lista. Selecione um jogo para
-baixá-lo ou removê-lo e para abrir o painel de save. No painel, você
-pode baixar, enviar ou remover o save do jogo selecionado. O envio
-aceita arquivos `.sav` e `.srm`, inclusive por arraste.
-
-**Remover jogo…** também remove seu save e libera espaço para novos
-jogos. O aplicativo faz backups automaticamente e preserva os jogos
-que ficam e os saves deles. O reaproveitamento de setores durante o
-envio acontece automaticamente. Mantenha o cartucho conectado até o fim
-da operação.
-
-Em **Avançado**, você pode abrir a pasta de backups, consultar o registro
-das operações, fazer o backup completo dos 512 KiB de SRAM ou abrir uma
-imagem local para leitura. **Corrigir nomes no GBA** preenche nomes em
-branco no menu original ou no menu incluído usando o título de cada jogo. A lista de
-nomes é atualizada automaticamente ao enviar ou remover jogos.
-
-O aplicativo aceita jogos de até 32 MiB sem save ou com SRAM ou EEPROM
-identificável. Jogos que usam save Flash
-precisam de um patch de compatibilidade ainda pendente.
-
-## Instalar o menu do projeto
-
-Este procedimento é para o **EFA-Linker Simple 512**. Clique em **Conectar**
-para carregar o firmware USB incluído na RAM do Cypress. O aplicativo faz
-isso a cada conexão USB. Em **Avançado**, selecione **Instalar menu no GBA…**
-e confirme para gravar o menu incluído na flash do cartucho.
-
-O aplicativo verifica um backup do setor afetado da flash e da SRAM, depois
-instala e confere o menu. Ele preserva os jogos, os saves e os nomes que já
-estavam nos menus compatíveis. Quando terminar, desconecte o cabo USB e
-ligue o cartucho no GBA.
-Use **Instalar menu no GBA…** novamente para atualizar uma cópia anterior
-do menu do projeto.
-
-O menu incluído reaproveita o cabeçalho de inicialização do GBA presente no
-cartucho. Num cartucho apagado, o envio do primeiro jogo cria o menu com o
-cabeçalho desse jogo.
-
-## Recuperar o cartucho
-
-As opções abaixo ficam em **Avançado** assim que o aplicativo consegue
-conectar ao cartucho por USB. A lista de jogos pode estar ilegível.
-
-- **Restaurar menu do GBA de um backup…** restaura um menu salvo e reconstrói
-  a lista para os jogos e saves que estão no cartucho. Se a lista de jogos
-  também estiver danificada, a operação é interrompida antes de gravar.
-- **Apagar tudo e reinstalar o menu…** instala uma cópia vazia do menu incluído,
-  apaga os jogos da flash e limpa a SRAM. Pode levar vários minutos.
-
-Antes da escrita, a recuperação salva o setor do menu e a SRAM, ou toda a
-flash e a SRAM no caso do reset. Os arquivos são sincronizados e relidos
-para conferir os hashes. Os backups ficam em **Abrir pasta de backups**.
-Se a lista original de jogos estava legível, abra o `flash.bin` do backup
-como imagem local para extrair os jogos. Vincule o `efa-sram.bin`
-correspondente para extrair os saves.
-
-## CLI de diagnóstico no Linux
+A CLI usa o usbfs do Linux e o mesmo firmware USB incluído. Substitua a porta de exemplo pela exibida em `probe` ou `verify`. Para o comando de backup da SRAM, reconecte o cabo antes de rodar `sram`.
 
 ```sh
 python3 efa.py probe
@@ -157,71 +163,30 @@ sudo python3 efa.py verify
 sudo python3 efa.py list --port 5-4
 sudo python3 efa.py export --port 5-4 ROMs
 sudo python3 efa.py dump --port 5-4 efa-flash.bin
+sudo python3 efa.py sram efa-sram.bin
 ```
 
-Use a porta exibida por `probe` ou `verify`. Para extrair a SRAM pela
-CLI, reconecte o cabo e execute `sudo python3 efa.py sram efa-sram.bin`.
-Os dois comandos também aceitam um arquivo de firmware legado como argumento opcional.
-Para usar a saída da CLI em português, passe `--language pt-BR` antes do
-subcomando. Use `python3 efa.py --language pt-BR probe` para listar os dispositivos.
+Rode `python3 efa.py --help` para listar os comandos. Passe `--language pt-BR` antes do subcomando para usar a saída em português. O subcomando `test-write` faz parte do experimento inicial com o hardware.
 
-A CLI usa usbfs e compartilha o firmware incluído com a interface.
+### Protocolo e compilação
 
-## Protocolo
+- O carregador grava e verifica a imagem FX1 incluída na RAM do Cypress antes de liberar o processador. O firmware do projeto informa a revisão USB `0102`, prepara o EP1 IN quando há uma resposta, limita as leituras USB a 16 KiB e confirma o término das gravações. [Referência técnica do EZ-USB](https://www.keil.com/dd/docs/datashts/cypress/fx2_trm.pdf#page=145)
+- O aplicativo recompõe cada bloco lógico de 32 KiB da ROM a partir de quatro regiões de 8 KiB, verifica o ID `0089:8816` da flash Intel e relê os blocos gravados para conferi-los. [Datasheet Intel StrataFlash](https://datasheet.octopart.com/GE28F256L30B85-Intel-datasheet-180113508.pdf#page=74)
+- A tabela de nomes do menu começa em `0x7800` e contém 64 entradas de 32 bytes. O menu incluído seleciona a página correta da ROM antes de ler o cabeçalho de cada jogo, incluindo os jogos gravados na segunda metade da flash.
 
-O carregador envia a imagem FX1 incluída à RAM do Cypress e confere a
-escrita antes de liberar o processador. O firmware arma EP1 IN quando a
-resposta está pronta, limita as leituras a 16 KiB e confirma quando uma
-gravação termina.
-[Manual técnico do EZ-USB](https://www.keil.com/dd/docs/datashts/cypress/fx2_trm.pdf#page=145)
+Para recompilar o firmware e o menu, rode `make -B -C firmware` com SDCC, Clang, LLD e llvm-objcopy instalados. No Fedora, passe `SDCC=sdcc-sdcc`. O repositório já inclui os arquivos compilados para executar o aplicativo.
 
-O LED do cartucho fica verde em repouso e vermelho durante leituras e
-gravações de jogos, saves e menu. O firmware em RAM mantém a cor definida
-pelos comandos originais do LED ao acionar o barramento da flash.
-Se o cartucho já estava conectado ao atualizar o aplicativo, reconecte
-o cabo para carregar o novo firmware.
-
-A ROM é organizada em blocos lógicos de 32 KiB, reordenados a partir de
-quatro regiões de 8 KiB. A capacidade nominal do modelo é de 512 Mbit de
-flash e 512 KiB de SRAM. A interface marca o firmware ajustado com a
-revisão USB `0102` para identificá-lo quando o chip reaparece no USB.
-
-Os menus do GBA exibem os nomes a partir de uma tabela em `0x7800` com
-64 entradas de 32 bytes, na ordem dos jogos. O aplicativo preserva nomes
-existentes e faz backup da região antes de gravar a tabela.
-O menu incluído mapeia a página inicial de cada jogo para ler seu cabeçalho,
-inclusive para os jogos na segunda metade da flash.
-
-O comando Linux `test-write` serve para o experimento original de
-laboratório. A gravação da interface confere a identificação
-Intel `0089:8816` e verifica cada bloco por releitura.
-[Manual da Intel StrataFlash](https://datasheet.octopart.com/GE28F256L30B85-Intel-datasheet-180113508.pdf#page=74)
-
-## Publicação
-
-O código do projeto usa a [licença MIT](LICENSE). Os pacotes incluem os
-[avisos dos componentes distribuídos](packaging/THIRD_PARTY.md).
-
-O repositório deve conter o código, a documentação e as regras USB.
-O Git ignora `firmware-local/`, pacotes legados, ROMs, saves e dumps.
-O modo de demonstração usa dados fictícios gerados pelo código.
-
-Para recompilar os arquivos incluídos, rode `make -B -C firmware` com
-SDCC, Clang, LLD e llvm-objcopy instalados. No Fedora, passe `SDCC=sdcc-sdcc`.
-Para executar o aplicativo, os arquivos já compilados estão em `firmware/`.
-
-Execute `python -m unittest discover -s tests` para testar a transferência
-e a recuperação de falhas com um cartucho em memória.
-
-Para recompilar um pacote no Ubuntu 22.04 ou no Windows x64, instale as
-dependências de sistema descritas no [workflow de empacotamento](.github/workflows/package.yml)
-e rode os comandos abaixo com Python 3.12. A compilação no Windows usa 7-Zip.
+Rode `python -m unittest discover -s tests` para executar os testes automatizados, incluindo transferências e recuperação com um cartucho em memória. Para gerar os pacotes no Ubuntu 22.04 ou no Windows x64, instale as dependências de sistema do workflow e rode os comandos abaixo com Python 3.12. A compilação no Windows usa 7-Zip. [Workflow de empacotamento](.github/workflows/package.yml)
 
 ```sh
 python -m pip install -r packaging/requirements.txt
 python packaging/build.py v0.1.0
 ```
 
-Os arquivos versionados são criados em `dist/release/`.
+Os arquivos versionados são criados em `dist/release/`. O Git ignora pacotes legados locais, ROMs, saves e dumps.
 
-Ícones das bandeiras em domínio público. [Flagpedia](https://flagpedia.net/download/icons)
+## Licença
+
+O código do projeto usa a licença MIT. As releases incluem os avisos dos componentes distribuídos. [Licença MIT](LICENSE) · [Avisos de terceiros](packaging/THIRD_PARTY.md)
+
+Os ícones das bandeiras estão em domínio público. [Flagpedia](https://flagpedia.net/download/icons)
